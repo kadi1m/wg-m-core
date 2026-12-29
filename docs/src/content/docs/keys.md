@@ -1,4 +1,7 @@
-# Keys and scopes
+---
+title: Keys and scopes
+description: How to send a key, what each scope allows, and how to replace one.
+---
 
 Send the key with every request:
 

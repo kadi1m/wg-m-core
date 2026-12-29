@@ -1,4 +1,7 @@
-# Getting started
+---
+title: Getting started
+description: Make a key, add two servers and let them talk.
+---
 
 You need a running hub and a machine that is on the VPN.
 

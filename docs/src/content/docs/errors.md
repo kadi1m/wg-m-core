@@ -1,4 +1,7 @@
-# Errors
+---
+title: Errors
+description: What the status codes and error codes mean, and when to try again.
+---
 
 Every error looks the same:
 

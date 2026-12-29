@@ -125,7 +125,7 @@ sudo wg-m-core key add myapp backend            # shown once
 curl -H "Authorization: Bearer wgk_live_..." http://10.99.0.1:8090/v1/devices
 ```
 
-The [API docs](docs/README.md) list every call; [openapi.yaml](docs/openapi.yaml) is the same for programs. Keys, invites and the hub's own ports can only be managed on the hub, not over the network.
+The [API docs](https://kadi1m.github.io/wg-m-core/) list every call; [openapi.yaml](docs/openapi.yaml) is the same for programs. Keys, invites and the hub's own ports can only be managed on the hub, not over the network.
 
 To try it from a Windows PC on the VPN, run [test/api.ps1](test/api.ps1).
 
@@ -168,6 +168,8 @@ bash test/run.sh rules     # one part
 ```
 
 Needs Go, Docker and a kernel with WireGuard; Docker Desktop works. To run your own build, `docker build -t wg-m-core:latest .`, save it with `docker save wg-m-core:latest | gzip > wg-m-core.tar.gz`, copy it and [install-hub.sh](deploy/install-hub.sh) into one folder on the server and run the script there.
+
+The API docs are a [Starlight](https://starlight.astro.build) site in `docs`: `npm ci` and `npm run dev` there show it on your own PC.
 
 After changing dependencies, run `sh scripts/licenses.sh`. To release, add the version to [CHANGELOG.md](CHANGELOG.md) and push a tag such as `v0.1.0`.
 

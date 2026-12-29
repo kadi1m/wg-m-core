@@ -1,6 +1,0 @@
-# GitBook reads the docs folder through Git Sync.
-root: ./docs/
-
-structure:
-  readme: README.md
-  summary: SUMMARY.md
