@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	_ "embed"
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
@@ -23,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	wgmcore "github.com/kadi1m/wg-m-core"
 )
 
 // JoinServer is the only part of the hub that the internet can reach. It
@@ -47,12 +48,6 @@ const (
 	joinConnections = 64 // at the same time
 	joinPerMinute   = 60 // requests from one address
 )
-
-//go:embed scripts/join.sh
-var joinSh string
-
-//go:embed scripts/join.ps1
-var joinPs1 string
 
 func newJoinServer(h *Hub, progs *Programs) (*JoinServer, error) {
 	key, err := loadJoinKey(h.cfg.path("join.key"))
@@ -210,8 +205,8 @@ func (j *JoinServer) handler() http.Handler {
 			_, _ = w.Write([]byte(text))
 		}
 	}
-	mux.HandleFunc("GET /{$}", script(joinSh))
-	mux.HandleFunc("GET /windows", script(joinPs1))
+	mux.HandleFunc("GET /{$}", script(wgmcore.JoinSh))
+	mux.HandleFunc("GET /windows", script(wgmcore.JoinPs1))
 	mux.HandleFunc("GET /program/{name}", func(w http.ResponseWriter, r *http.Request) {
 		code, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !j.hub.codeValid(code) {

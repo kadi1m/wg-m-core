@@ -1,5 +1,6 @@
 *
-!*.go
+!embed.go
+!cmd
 !go.mod
 !go.sum
 !LICENSE

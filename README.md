@@ -12,7 +12,7 @@ A small private network for your servers, laptops and phones, built on WireGuard
 - **An API for your apps.** Each app gets its own key and manages only its own devices.
 
 > [!NOTE]
-> This is young software, and nobody independent has audited it yet. Read [SECURITY.md](SECURITY.md) before you rely on it.
+> This is young software, and nobody independent has audited it yet. Read [SECURITY.md](.github/SECURITY.md) before you rely on it.
 
 ## Quick start
 
@@ -83,6 +83,8 @@ bash test/run.sh rules     # one part
 ```
 
 Needs Go, Docker and a kernel with WireGuard; Docker Desktop works. To run your own build, `docker build -t wg-m-core:latest .`, save it with `docker save wg-m-core:latest | gzip > wg-m-core.tar.gz`, copy it and [install-hub.sh](deploy/install-hub.sh) into one folder on the server and run the script there.
+
+The program is in `cmd/wg-m-core`, and `embed.go` puts the scripts, compose files and licences inside it.
 
 The docs are the Markdown files in `docs`, in the order of `docs.json`. The site itself is [monahan-docs](https://github.com/kadi1m/monahan-docs), which picks them up from the main branch. The API pages are made from `docs/openapi.yaml`, which the tests check against the code.
 

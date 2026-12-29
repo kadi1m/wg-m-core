@@ -11,7 +11,7 @@ wg-m-core is a small private network for your servers, laptops and phones, built
 - **An API for your apps.** Each app gets its own key and manages only its own devices.
 
 :::note
-This is young software, and nobody independent has audited it yet. Read the [security notes](https://github.com/kadi1m/wg-m-core/blob/main/SECURITY.md) before you rely on it.
+This is young software, and nobody independent has audited it yet. Read the [security notes](https://github.com/kadi1m/wg-m-core/blob/main/.github/SECURITY.md) before you rely on it.
 :::
 
 Start by [installing the hub](./install/), then [add a machine](./join/).

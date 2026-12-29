@@ -4,6 +4,7 @@ PART=install; . "$(dirname "$0")/lib.sh"
 docker run -d --privileged --name "$P-vps" --network "$P-net" -e DOCKER_TLS_CERTDIR= docker:29-dind --host=unix:///var/run/docker.sock >/dev/null
 vps() { in_ vps "$@"; }
 within 40 "the machine's Docker is up" vps docker info
+docker pull -q nginx:alpine >/dev/null # save takes only what is already here
 docker save wg-m-core:e2e nginx:alpine | vps docker load -q >/dev/null
 vps docker tag wg-m-core:e2e wg-m-core:latest
 vps mkdir -p /opt/wg-m-core/data

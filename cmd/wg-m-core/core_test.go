@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
+	wgmcore "github.com/kadi1m/wg-m-core"
 )
 
 // fakeNet records what the hub asked for and can be told to fail.
@@ -891,7 +893,7 @@ func TestJoinKnowsTheAPI(t *testing.T) {
 
 func TestComposeFilesAreInside(t *testing.T) {
 	for _, n := range []string{"hub", "node", "sidecar"} {
-		if _, err := files.ReadFile("deploy/" + n + ".compose.yml"); err != nil {
+		if _, err := wgmcore.Files.ReadFile("deploy/" + n + ".compose.yml"); err != nil {
 			t.Error(err)
 		}
 	}
@@ -899,7 +901,7 @@ func TestComposeFilesAreInside(t *testing.T) {
 
 // The API docs are made from docs/openapi.yaml, so it has to match the code.
 func TestOpenAPIMatches(t *testing.T) {
-	b, err := os.ReadFile("docs/openapi.yaml")
+	b, err := os.ReadFile("../../docs/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -954,7 +956,7 @@ func TestOpenAPIMatches(t *testing.T) {
 
 // The docs site is built elsewhere, so catch its errors here.
 func TestDocsAreComplete(t *testing.T) {
-	b, err := os.ReadFile("docs/docs.json")
+	b, err := os.ReadFile("../../docs/docs.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -980,7 +982,7 @@ func TestDocsAreComplete(t *testing.T) {
 			pages[p] = true
 		}
 	}
-	files, _ := filepath.Glob("docs/*.md")
+	files, _ := filepath.Glob("../../docs/*.md")
 	if len(files) != len(pages) {
 		t.Errorf("%d pages in docs.json, %d files", len(pages), len(files))
 	}
@@ -988,7 +990,7 @@ func TestDocsAreComplete(t *testing.T) {
 	input := regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
 	asked := map[string]bool{}
 	for p := range pages {
-		text, err := os.ReadFile("docs/" + p + ".md")
+		text, err := os.ReadFile("../../docs/" + p + ".md")
 		if err != nil {
 			t.Error(err)
 			continue

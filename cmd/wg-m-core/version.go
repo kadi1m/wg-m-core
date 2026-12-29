@@ -1,24 +1,20 @@
 package main
 
 import (
-	"embed"
 	"fmt"
 	"runtime"
+
+	wgmcore "github.com/kadi1m/wg-m-core"
 )
 
 // version is set when a release is built.
 var version = "dev"
 
-// The compose files travel inside the image, so they always match it.
-//
-//go:embed LICENSE THIRD_PARTY_LICENSES.txt deploy/*.compose.yml
-var files embed.FS
-
 func showVersion() { fmt.Printf("wg-m-core %s (%s, %s)\n", version, runtime.GOARCH, runtime.Version()) }
 
 func showLicenses() error {
 	for _, f := range []string{"LICENSE", "THIRD_PARTY_LICENSES.txt"} {
-		b, err := files.ReadFile(f)
+		b, err := wgmcore.Files.ReadFile(f)
 		if err != nil {
 			return err
 		}
@@ -28,7 +24,7 @@ func showLicenses() error {
 }
 
 func printCompose(name string) error {
-	b, err := files.ReadFile("deploy/" + name + ".compose.yml")
+	b, err := wgmcore.Files.ReadFile("deploy/" + name + ".compose.yml")
 	if err != nil {
 		return fmt.Errorf("there is a compose file for: hub, node, sidecar")
 	}

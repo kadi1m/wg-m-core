@@ -2,13 +2,14 @@ FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY *.go LICENSE THIRD_PARTY_LICENSES.txt ./
+COPY embed.go LICENSE THIRD_PARTY_LICENSES.txt ./
+COPY cmd ./cmd
 COPY scripts ./scripts
 COPY deploy/*.compose.yml ./deploy/
 ARG VERSION=dev
 # Both kinds, because the hub also hands the program to new machines.
 RUN for arch in amd64 arm64; do \
-      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/linux-$arch . || exit 1; \
+      CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/linux-$arch ./cmd/wg-m-core || exit 1; \
     done
 
 FROM alpine:3.23
