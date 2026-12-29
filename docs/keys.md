@@ -17,10 +17,20 @@ Authorization: Bearer wgk_live_...
 
 A new key has `device:read` and `device:write`. Choose others, or an end date, when you make it:
 
-```sh
-sudo wg-m-core key add myapp dashboard --scopes device:read --days 90
+```sh title="On the hub"
+sudo wg-m-core key add {{PRODUCT}} {{KEY_NAME}} --scopes device:read --days {{DAYS}}
+```
+
+## Remove a key
+
+This shows the ID of every key:
+
+```sh title="On the hub"
 sudo wg-m-core key list
-sudo wg-m-core key revoke k_...
+```
+
+```sh title="On the hub"
+sudo wg-m-core key revoke {{KEY_ID}}
 ```
 
 **To replace a key**, add a second one, switch your app over, and revoke the first.

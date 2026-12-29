@@ -14,6 +14,7 @@ HUBKEY=$(docker run --rm wg-m-core-e2e-client wg genkey); PCKEY=$(docker run --r
 pub() { echo "$1" | docker run --rm -i wg-m-core-e2e-client wg pubkey; }
 echo "$HUBKEY" | vps sh -c 'cat > /opt/wg-m-core/data/hub.key'
 no "refuses without an address" vps sh /opt/wg-m-core/install-hub.sh
+no "refuses what is not an address" vps sh /opt/wg-m-core/install-hub.sh 'x; id'
 yes "installs from two files" vps sh /opt/wg-m-core/install-hub.sh "$P-vps"
 vps docker exec wg-m-core wg-m-core status | grep -q "$(pub "$HUBKEY")" && ok "keeps a key that was put there" || bad "keeps a key that was put there"
 yes "adds the PC with its own key" vps docker exec wg-m-core wg-m-core device add windows-pc --address 10.99.0.10 --public-key "$(pub "$PCKEY")"
@@ -42,6 +43,13 @@ vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exit 0\nexec /usr/local/bin/
 yes "the piped installer moves to a published version" vps sh -c "export PATH=/tmp:\$PATH; cat /opt/wg-m-core/install-hub.sh | sh -s -- $P-vps v0.0.1"
 vps grep -qx 'WGMCORE_IMAGE=ghcr.io/kadi1m/wg-m-core:0.0.1' /opt/wg-m-core/.env && ok "and remembers it" || bad "and remembers it"
 yes "with the PC still connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+# The command from the docs, as it is written there.
+vps sh -c 'printf "#!/bin/sh\nexec \"\$@\"\n" > /usr/local/bin/sudo; chmod +x /usr/local/bin/sudo'
+yes "the documented way to change a setting" vps sh -c "$(doc settings 'sed -i' SETTING=WGMCORE_API_PORT VALUE=9000)"
+yes "takes effect, with the PC still connected" within 10 "the API is on its new port" in_ pc curl -sf -m 2 http://10.99.0.1:9000/healthz
+yes "and can be changed back" vps sh -c "$(doc settings 'sed -i' SETTING=WGMCORE_API_PORT VALUE=8090)"
+yes "without a second line for it" vps sh -c '[ "$(grep -c ^WGMCORE_API_PORT= /opt/wg-m-core/.env)" = 1 ]'
+
 yes "compose down leaves the PC connected" sh -c "docker exec -w /opt/wg-m-core $P-vps docker compose -f hub.compose.yml down && docker exec $P-pc ping -c1 -W2 10.99.0.1"
 yes "the documented removal works" vps sh -c 'cd /opt/wg-m-core && docker compose -f hub.compose.yml run --rm wg-m-core down && ! ip link show wg-m-core'
 finish

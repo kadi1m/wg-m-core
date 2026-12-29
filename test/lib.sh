@@ -63,3 +63,10 @@ machine() {
 line() { hub invite "$@" | grep '^curl -fsSk'; }
 paste() { in_ "$1" sh -c "$2"; }
 api_ok() { in_ "$1" curl -sf -m 2 http://10.99.0.1:8090/healthz; }
+
+# doc PAGE TEXT [NAME=VALUE...]: the command with TEXT in it from the docs, filled in
+doc() {
+  local c v; c=$(grep -F -- "$2" "docs/$1.md" | head -1); shift 2
+  for v in "$@"; do c=${c//"{{${v%%=*}}}"/${v#*=}}; done
+  echo "$c"
+}

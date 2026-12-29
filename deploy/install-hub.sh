@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the wg-m-core hub on this machine, or updates it.
-#   install-hub.sh PUBLIC-IP-OR-NAME [VERSION]
-#   install-hub.sh                              update, keeping all settings
+#   install-hub.sh                              asks for what it needs; run again to update
+#   install-hub.sh PUBLIC-IP-OR-NAME [VERSION]  asks nothing
 # Everything lives in /opt/wg-m-core, or next to this file when it was copied
 # there together with an image in wg-m-core.tar.gz.
 main() {
@@ -28,8 +28,47 @@ main() {
     (umask 077; { grep -v "^$1=" .env 2>/dev/null || true; echo "$1=$2"; } > .env.new)
     mv .env.new .env
   }
-  if [ -n "${1:-}" ]; then setting WGMCORE_ENDPOINT "$1"; fi
-  grep -q '^WGMCORE_ENDPOINT=.' .env 2>/dev/null || die "give this machine's public IP or name"
+  valid() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9.:-]+$|^\[[0-9A-Fa-f:]+\](:[0-9]+)?$'; }
+  private() { printf '%s' "$1" | grep -Eq '^(10|127)\.|^192\.168\.|^172\.(1[6-9]|2[0-9]|3[01])\.|^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; }
+  # The address the internet sees. Behind a provider's NAT only an outside
+  # service can tell.
+  guess() {
+    a=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+    if [ -z "$a" ] || private "$a"; then
+      a=$(curl -4fsS -m 5 https://icanhazip.com 2>/dev/null | tr -d '[:space:]')
+    fi
+    if valid "$a" && ! private "$a"; then echo "$a"; fi
+  }
+  # ask: the script itself may be on stdin, so talk to the terminal
+  ask() {
+    found=$(guess || true)
+    while :; do
+      if [ -n "$found" ]; then
+        printf 'Public address of this server [%s]: ' "$found" > /dev/tty
+      else
+        printf 'Public address of this server, for example 203.0.113.5: ' > /dev/tty
+      fi
+      read -r answer < /dev/tty || die "no answer"
+      answer=${answer:-$found}
+      if [ -z "$answer" ]; then continue; fi
+      if ! valid "$answer"; then
+        echo "That is not an address. Use an IP address or a name, without https://." > /dev/tty
+      elif private "$answer"; then
+        echo "That address only works inside your own network. Use the public one." > /dev/tty
+      else
+        return 0
+      fi
+    done
+  }
+
+  if [ -n "${1:-}" ]; then
+    valid "$1" || die "$1 is not an address; use an IP address or a name, without https://"
+    setting WGMCORE_ENDPOINT "$1"
+  elif ! grep -q '^WGMCORE_ENDPOINT=.' .env 2>/dev/null; then
+    { : > /dev/tty; } 2>/dev/null || die "give this machine's public IP or name"
+    ask
+    setting WGMCORE_ENDPOINT "$answer"
+  fi
 
   if [ -n "$local" ]; then
     say "loading the image"

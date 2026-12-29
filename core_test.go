@@ -951,3 +951,66 @@ func TestOpenAPIMatches(t *testing.T) {
 		}
 	}
 }
+
+// The docs site is built elsewhere, so catch its errors here.
+func TestDocsAreComplete(t *testing.T) {
+	b, err := os.ReadFile("docs/docs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info struct {
+		Name, Tagline, Status, OpenAPI string
+		Sidebar                        []struct {
+			Label string
+			Pages []string
+		}
+		Inputs map[string]struct {
+			Type, Label, Example, Default, Hint string
+			Options                             []string
+		}
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&info); err != nil {
+		t.Fatal(err)
+	}
+	pages := map[string]bool{"index": true}
+	for _, g := range info.Sidebar {
+		for _, p := range g.Pages {
+			pages[p] = true
+		}
+	}
+	files, _ := filepath.Glob("docs/*.md")
+	if len(files) != len(pages) {
+		t.Errorf("%d pages in docs.json, %d files", len(pages), len(files))
+	}
+	link := regexp.MustCompile(`\]\((\.\.?)/([a-z0-9-]*)/?\)`)
+	input := regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
+	asked := map[string]bool{}
+	for p := range pages {
+		text, err := os.ReadFile("docs/" + p + ".md")
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if !strings.HasPrefix(string(text), "---\ntitle: ") {
+			t.Errorf("%s has no title", p)
+		}
+		for _, m := range link.FindAllStringSubmatch(string(text), -1) {
+			// The overview is one level higher than the other pages.
+			if want := map[bool]string{true: ".", false: ".."}[p == "index"]; m[1] != want || !pages[m[2]] {
+				t.Errorf("%s has a link that goes nowhere: %s", p, m[0])
+			}
+		}
+		for _, m := range input.FindAllStringSubmatch(string(text), -1) {
+			if asked[m[1]] = true; info.Inputs[m[1]].Label == "" {
+				t.Errorf("%s asks for %s, which docs.json does not have", p, m[1])
+			}
+		}
+	}
+	for name := range info.Inputs {
+		if !asked[name] {
+			t.Errorf("no page asks for %s", name)
+		}
+	}
+}

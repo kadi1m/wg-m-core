@@ -1,0 +1,42 @@
+---
+title: Update
+description: Update the hub first, then each machine.
+---
+
+## The hub
+
+Run the installer again, without the address. Settings, devices and connections stay.
+
+```sh title="On the hub"
+curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-hub.sh | sudo sh
+```
+
+### A certain version
+
+```sh title="On the hub"
+curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-hub.sh | sudo sh -s -- {{SERVER}} {{VERSION}}
+```
+
+## Each machine
+
+```sh title="On each machine"
+sudo wg-m-core update
+```
+
+It gets the program from your hub, over the VPN. If the new version does not connect, it goes back to the old one.
+
+This shows which version each machine runs:
+
+```sh title="On the hub"
+sudo wg-m-core device list
+```
+
+## An app in a container
+
+```sh title="On the app's machine"
+docker compose pull && docker compose up -d
+```
+
+## What changed
+
+The [changelog](https://github.com/kadi1m/wg-m-core/blob/main/CHANGELOG.md) lists every version, and anything you need to do.

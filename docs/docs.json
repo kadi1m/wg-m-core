@@ -1,0 +1,35 @@
+{
+  "name": "wg-m-core",
+  "tagline": "A small private network for your servers, laptops and phones.",
+  "status": "Preview",
+  "sidebar": [
+    {"label": "Set up", "pages": ["install", "join", "containers"]},
+    {"label": "Run it", "pages": ["access", "update", "settings", "troubleshooting"]},
+    {"label": "Build on it", "pages": ["api", "keys", "errors"]}
+  ],
+  "openapi": "openapi.yaml",
+  "inputs": {
+    "SERVER": {"type": "public-address", "label": "Your server's public address", "example": "203.0.113.5", "hint": "The IP address or name you also use to log in to it"},
+    "MACHINE": {"type": "name", "label": "Name of the machine", "example": "db", "hint": "Lower-case letters, digits and dashes"},
+    "PORTS": {"type": "ports", "label": "Ports to open on it", "default": "22", "hint": "22 is SSH. Put commas between ports, and add /udp for UDP"},
+    "COUNT": {"type": "number", "label": "How many machines", "default": "5"},
+    "HOURS": {"type": "number", "label": "How many hours the line works", "default": "24"},
+    "PC": {"type": "name", "label": "Name of the PC", "example": "laptop", "hint": "Lower-case letters, digits and dashes"},
+    "INVITE": {"type": "id", "label": "ID of the invite", "example": "i_4f1c2a9b7e3d5806"},
+    "FROM": {"type": "name", "label": "The machine that starts the connection", "example": "web"},
+    "TO": {"type": "name", "label": "The machine it connects to", "example": "db"},
+    "PORT": {"type": "ports", "label": "The port it needs there", "example": "5432", "hint": "Add /udp for UDP"},
+    "APP": {"type": "name", "label": "Name for the app", "example": "myapp", "hint": "Lower-case letters, digits and dashes"},
+    "IMAGE": {"type": "image", "label": "The app's image", "example": "nginx:alpine", "hint": "What its compose file says after image:"},
+    "APP_PORT": {"type": "ports", "label": "The port the app listens on", "example": "80"},
+    "VERSION": {"type": "version", "label": "The version you want", "example": "0.1.0"},
+    "SETTING": {"type": "setting", "label": "The setting", "example": "WGMCORE_API_PORT", "options": ["WGMCORE_ENDPOINT", "WGMCORE_SUBNET", "WGMCORE_ADDRESS", "WGMCORE_PORT", "WGMCORE_API_PORT", "WGMCORE_TRUSTED_INTERFACES", "WGMCORE_MAX_DEVICES_PER_PRODUCT"]},
+    "VALUE": {"type": "value", "label": "Its new value", "example": "9000"},
+    "PRODUCT": {"type": "name", "label": "Name of your product", "example": "myapp", "hint": "Anything you want to keep apart, such as one app"},
+    "KEY_NAME": {"type": "name", "label": "Name for the key", "example": "dashboard", "hint": "So that you know later what uses it"},
+    "DAYS": {"type": "number", "label": "How many days it works", "default": "90"},
+    "KEY_ID": {"type": "id", "label": "ID of the key", "example": "k_4f1c2a9b7e3d5806"},
+    "ADDRESS": {"type": "ip", "label": "Its address on the VPN", "example": "10.99.0.10", "hint": "After Address in its config, without the /32"},
+    "PUBLIC_KEY": {"type": "key", "label": "Its public key", "example": "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=", "hint": "At the top of its window in the WireGuard app"}
+  }
+}
