@@ -2,7 +2,7 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a new middle number may need changes on your side; they are listed here.
 
-## [0.1.0] - unreleased
+## [0.1.0] - 2026-12-29
 
 First release.
 
