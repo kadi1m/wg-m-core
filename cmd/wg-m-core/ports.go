@@ -83,11 +83,11 @@ func (c PortChange) change(now []string) ([]string, error) {
 			return []string{}, nil
 		}
 		if slices.Contains(now, everyPort) {
-			return nil, &Error{409, "all_open", "every port is open; close all first, then open the ones you want"}
+			return nil, &Error{Status: 409, Code: "all_open", Message: "every port is open; close all first, then open the ones you want"}
 		}
 		for _, p := range ports {
 			if !slices.Contains(now, p) {
-				return nil, &Error{404, "not_found", "port " + p + " is not open"}
+				return nil, &Error{Status: 404, Code: "not_found", Message: "port " + p + " is not open"}
 			}
 		}
 		return slices.DeleteFunc(slices.Clone(now), func(p string) bool { return slices.Contains(ports, p) }), nil
@@ -117,7 +117,8 @@ func portMatches(ports []string, format string) []string {
 }
 
 const (
-	matchPort = "%s dport %s"
+	matchPort   = "%s dport %s"
+	matchAnswer = "%s sport %s"
 	// A container port published by Docker arrives with its address already
 	// rewritten, so match what was asked for.
 	matchPublished = "meta l4proto %s ct original proto-dst %s"

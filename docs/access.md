@@ -47,7 +47,9 @@ Your own phones and PCs need no rules: they may talk to every machine, on the po
 
 These are only about the VPN. What the machine lets in from elsewhere stays as it was. Ports that Docker publishes work too.
 
-Taking away either yes also cuts connections that are already open.
+Taking away either yes also cuts connections that are already open. Only the hub may always send to every machine.
+
+Only the VPN reaches a machine's address there: something that listens on `10.99.0.11` alone is closed to the local network around it.
 
 ## Let the hub open ports
 

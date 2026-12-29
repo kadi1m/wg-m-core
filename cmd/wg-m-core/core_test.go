@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -14,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,7 +56,7 @@ func (f *fakeNet) Peers(string) ([]PeerStatus, error) {
 }
 func (f *fakeNet) EnsureNode(*Config) error { return nil }
 func (f *fakeNet) Down(*Config) error       { return nil }
-func (f *fakeNet) Forwarding() bool         { return true }
+func (f *fakeNet) Forwarding(string) bool   { return true }
 
 func testHub(t *testing.T) (*Hub, *fakeNet) {
 	t.Helper()
@@ -68,6 +72,19 @@ func testHub(t *testing.T) (*Hub, *fakeNet) {
 }
 
 var admin = Caller{Admin: true}
+
+func testKey(t *testing.T, h *Hub, product string) Caller {
+	t.Helper()
+	k, err := h.addKey(admin, NewKey{Product: product, Name: "k" + newID("")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	who, ok := h.authenticate(k.Key)
+	if !ok {
+		t.Fatal("a new key does not work")
+	}
+	return who
+}
 
 func status(err error) int {
 	var e *Error
@@ -218,18 +235,21 @@ func TestFirewallRules(t *testing.T) {
 		d("a", "dev", kindDevice, "10.99.0.11"),
 		d("a", "srv", kindNode, "10.99.0.12"),
 	}}
-	if r := firewallRules(c, s); strings.Contains(r, "oifname \"wg-m-core\" ip saddr") || !strings.Contains(r, "elements = { 10.99.0.10 }") {
+	if r := firewallRules(c, s); strings.Contains(r, "oifname \"wg-m-core\" ct original ip saddr 1") || !strings.Contains(r, "elements = { 10.99.0.10 }") {
 		t.Errorf("without rules, only the owner's device may pass:\n%s", r)
 	}
 	s.Open = []string{"53/udp", "5000"}
 	s.Rules = []Rule{{"web", "db"}, {"web", sideHub}, {"all:a", "all:a"}, {"gone", "db"}, {"all:nobody", "db"}}
 	r := firewallRules(c, s)
 	for _, want := range []string{
-		`oifname "wg-m-core" ip saddr 10.99.0.2 ip daddr 10.99.0.3 accept`,
-		`ip saddr 10.99.0.2 tcp dport { 5000 } accept`,
-		`ip saddr 10.99.0.2 udp dport { 53 } accept`,
-		`ct status dnat ct original ip daddr 10.99.0.1 ip saddr 10.99.0.2 meta l4proto tcp ct original proto-dst { 5000 } accept`,
-		`oifname "wg-m-core" ip saddr @all1 ip daddr @nodes1 accept`,
+		`iifname "wg-m-core" oifname "wg-m-core" ct original ip saddr 10.99.0.2 ct original ip daddr 10.99.0.3 accept`,
+		`ct direction original ip saddr 10.99.0.2 tcp dport { 5000 } accept`,
+		`ct direction original ip saddr 10.99.0.2 udp dport { 53 } accept`,
+		`ct original ip saddr 10.99.0.2 udp sport { 53 } accept`,
+		`ct direction original ip saddr @full accept`,
+		`ct status dnat ct original ip daddr 10.99.0.1 ct original ip saddr 10.99.0.2 meta l4proto tcp ct original proto-dst { 5000 } accept`,
+		`iifname "wg-m-core" oifname "wg-m-core" ct original ip saddr @all1 ct original ip daddr @nodes1 accept`,
+		`ip daddr 10.99.0.1 iifname != { "lo", "wg-m-core" } drop`,
 		"set all1 {\n\t\ttype ipv4_addr\n\t\telements = { 10.99.0.11, 10.99.0.12 }",
 		"set nodes1 {\n\t\ttype ipv4_addr\n\t\telements = { 10.99.0.12 }",
 	} {
@@ -237,7 +257,7 @@ func TestFirewallRules(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, r)
 		}
 	}
-	if n := strings.Count(r, "ip daddr 10.99.0.3 accept"); n != 1 {
+	if n := strings.Count(r, "ct original ip daddr 10.99.0.3 accept"); n != 1 {
 		t.Errorf("a rule for nobody was rendered (%d)", n)
 	}
 	s.Open = nil
@@ -271,11 +291,14 @@ func TestPorts(t *testing.T) {
 		step(nil, "open", bad, "error")
 	}
 	step(nil, "drop", "1", "error")
-	if strings.Contains(nodeRules("wg-m-core", nil), "dport") {
+	c := &Config{Iface: "wg-m-core", Join: &Join{Address: netip.MustParseAddr("10.99.0.11")}}
+	if r := nodeRules(c, nil); strings.Contains(r, "dport") || strings.Contains(r, "proto-dst") {
 		t.Error("a new machine has open ports")
 	}
-	r := nodeRules("wg-m-core", []string{"22", "53/udp"})
-	for _, want := range []string{"tcp dport { 22 } accept", "udp dport { 53 } accept", "ct status dnat meta l4proto tcp ct original proto-dst { 22 } accept"} {
+	r := nodeRules(c, []string{"22", "53/udp"})
+	for _, want := range []string{"tcp dport { 22 } accept", "udp dport { 53 } accept", `ip daddr 10.99.0.11 iifname != { "lo", "wg-m-core" } drop`,
+		"\t\tudp sport { 53 } accept",
+		"ct status dnat ct original ip daddr 10.99.0.11 meta l4proto tcp ct original proto-dst { 22 } accept"} {
 		if !strings.Contains(r, want) {
 			t.Errorf("missing %q in\n%s", want, r)
 		}
@@ -285,7 +308,7 @@ func TestPorts(t *testing.T) {
 func TestRules(t *testing.T) {
 	h, _ := testHub(t)
 	h.cfg.MaxDevices = 9
-	alpha := Caller{Product: "alpha"}
+	alpha := testKey(t, h, "alpha")
 	add := func(who Caller, name, kind string) string {
 		c, err := h.add(who, NewDevice{Name: name, Kind: kind})
 		if err != nil {
@@ -333,8 +356,8 @@ func TestRules(t *testing.T) {
 		fails(404, alpha, "allow", "srv", other)
 		fails(404, alpha, "allow", other, "srv")
 	}
-	if got := h.rules(alpha); len(got) != 1 || got[0].From != "alpha/srv" {
-		t.Errorf("alpha sees %v", got)
+	if got, err := h.rules(alpha); err != nil || len(got) != 1 || got[0].From != "alpha/srv" {
+		t.Errorf("alpha sees %v %v", got, err)
 	}
 
 	must("all to all", admin, "allow", "all", "all")
@@ -383,7 +406,7 @@ func testNode(t *testing.T, cfg Config) (*Node, *fakeNet) {
 	t.Helper()
 	f := &fakeNet{}
 	cfg.Role, cfg.Iface, cfg.DataDir = roleNode, "wg-m-core", t.TempDir()
-	cfg.Join = &Join{Name: "web", HubKey: "k"}
+	cfg.Join = &Join{Name: "web", HubKey: "k", Address: netip.MustParseAddr("10.99.0.11")}
 	n, err := newNode(&cfg, f)
 	if err != nil {
 		t.Fatal(err)
@@ -440,16 +463,38 @@ func TestHubAsksMachines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	web, err := h.add(admin, NewDevice{Name: "web", Kind: kindNode})
+	private, _ := wgtypes.GeneratePrivateKey()
+	web, err := h.add(admin, NewDevice{Name: "web", Kind: kindNode, PublicKey: private.PublicKey().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	send := func(from string, rep Report) (int, Orders) {
-		b, _ := json.Marshal(rep)
-		r := httptest.NewRequest("POST", "/v1/self", bytes.NewReader(b))
+	key, err := reportKey(private, h.publicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := func(from string, body []byte, signature string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/v1/self", bytes.NewReader(body))
 		r.RemoteAddr = from + ":1"
+		if signature != "" {
+			r.Header.Set(signHeader, signature)
+		}
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
+		return w
+	}
+	once := ""
+	send := func(from string, rep Report) (int, Orders) {
+		b, _ := json.Marshal(rep)
+		used := once
+		w := raw(from, b, sign(key, signedReport, used, b))
+		if once = w.Header().Get(onceHeader); w.Code != 200 && once != used {
+			used = once
+			w = raw(from, b, sign(key, signedReport, used, b))
+			once = w.Header().Get(onceHeader)
+		}
+		if w.Code == 200 && !signed(key, signedAnswer, used, w.Body.Bytes(), w.Header().Get(signHeader)) {
+			t.Error("the hub's answer is not signed")
+		}
 		var o Orders
 		json.Unmarshal(w.Body.Bytes(), &o)
 		return w.Code, o
@@ -477,6 +522,65 @@ func TestHubAsksMachines(t *testing.T) {
 	}
 	if code, _ := send(me, Report{Open: []string{"80 accept"}}); code != 400 {
 		t.Errorf("a port that is not a port: %d", code)
+	}
+
+	// Another program on the same machine: it has the address, not the key.
+	fake := []byte(`{"version":"v1","open":[],"trust_master":true}`)
+	other, _ := wgtypes.GeneratePrivateKey()
+	wrong, _ := reportKey(other, h.publicKey())
+	for what, signature := range map[string]string{
+		"no signature": "", "junk": "00", "another key": sign(wrong, signedReport, once, fake),
+		"an old text": sign(key, signedReport, "0000", fake), "another body": sign(key, signedReport, once, []byte("{}")),
+		"signed as an answer": sign(key, signedAnswer, once, fake),
+	} {
+		w := raw(me, fake, signature)
+		if w.Code != 401 || w.Header().Get(onceHeader) != once || strings.Contains(w.Body.String(), "orders") {
+			t.Errorf("%s: %d %s", what, w.Code, w.Body)
+		}
+	}
+	good := sign(key, signedReport, once, fake[:0])
+	if w := raw(me, nil, good); w.Code != 200 {
+		t.Errorf("the machine itself is locked out: %d", w.Code)
+	}
+	if w := raw(me, nil, good); w.Code != 401 {
+		t.Errorf("a recorded report works again: %d", w.Code)
+	}
+	if list, _ := h.devices(admin); list[0].Outdated {
+		t.Error("a machine that signs is called outdated")
+	}
+	h.machines.byID[web.Device.ID].at = time.Time{}
+	raw(me, fake, "")
+	if list, _ := h.devices(admin); list[0].Outdated {
+		t.Error("another program makes the machine look outdated")
+	}
+	// However many bad reports there are, the machine's own get through.
+	for range 2 * askBurst {
+		raw(me, fake, "00")
+	}
+	if w := raw(me, fake, "00"); w.Code != 429 {
+		t.Errorf("no limit for bad reports: %d", w.Code)
+	}
+	once = ""
+	if code, _ := send(me, Report{Version: "v1"}); code != 200 {
+		t.Errorf("a flood of bad reports locks the machine out: %d", code)
+	}
+	program := httptest.NewRequest("GET", "/v1/program", nil)
+	program.RemoteAddr = me + ":1"
+	if s.fromMachine(program) {
+		t.Error("a request without a signature counts as the machine's")
+	}
+	program.Header.Set(signHeader, sign(key, signedProgram, "", []byte("/v1/program")))
+	if !s.fromMachine(program) {
+		t.Error("the machine's own request does not count as such")
+	}
+	h.machines.byID[web.Device.ID] = nil
+	delete(h.machines.byID, web.Device.ID)
+	raw(me, fake, "")
+	if list, _ := h.devices(admin); !list[0].Outdated || list[0].Report != nil {
+		t.Errorf("a machine with version 0.1.0: %+v", list[0])
+	}
+	if _, err := ask(); status(err) != 409 || !strings.Contains(err.Error(), "update") {
+		t.Errorf("a machine with version 0.1.0: %v", err)
 	}
 
 	// The machine waits for an order, carries it out and says so.
@@ -739,6 +843,33 @@ func TestInvites(t *testing.T) {
 		t.Errorf("replace: %+v %+v %v", j, now, err)
 	}
 
+	// A machine that happens to have a promised name or address in its way.
+	if _, err := h.invite(admin, NewInvite{Device: NewDevice{Name: "east", Address: "10.99.0.14"}}); err != nil {
+		t.Fatal(err)
+	}
+	any, _ := h.invite(admin, NewInvite{Uses: 2})
+	for _, want := range []string{"east-2", "east-3"} {
+		if j, err := h.join(JoinRequest{Code: any.Code, PublicKey: pub(), Host: "east"}, "", ""); err != nil || j.Name != want || j.Address.String() == "10.99.0.14" {
+			t.Errorf("wanted %s: %+v %v", want, j, err)
+		}
+	}
+	// An invite to replace a device is not for a later one with its name.
+	again2, _ := h.invite(admin, NewInvite{Replace: true, Device: NewDevice{Name: "web-2"}})
+	if err := h.revoke(admin, web2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.add(admin, NewDevice{Name: "web-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.join(JoinRequest{Code: again2.Code, PublicKey: pub()}, "", ""); status(err) != 403 {
+		t.Errorf("replaced another device: %v", err)
+	}
+	for _, i := range h.invites() {
+		if len(i.Joined) == 0 {
+			h.cancelInvite(admin, i.ID)
+		}
+	}
+
 	old, _ := h.invite(admin, NewInvite{})
 	h.state.Invites[len(h.state.Invites)-1].ExpiresAt = time.Now().Add(-time.Second)
 	if _, err := h.join(JoinRequest{Code: old.Code, PublicKey: pub(), Host: "a"}, "", ""); status(err) != 403 || h.codeValid(old.Code) {
@@ -841,7 +972,7 @@ func TestJoinPage(t *testing.T) {
 		t.Errorf("program without a code: %d", code)
 	}
 	last := 0
-	for range joinPerMinute + 1 {
+	for range joinPerMinute + 10 {
 		last, _ = get("/", "")
 	}
 	if last != 429 {
@@ -1013,6 +1144,234 @@ func TestDocsAreComplete(t *testing.T) {
 	for name := range info.Inputs {
 		if !asked[name] {
 			t.Errorf("no page asks for %s", name)
+		}
+	}
+}
+
+func TestLimiter(t *testing.T) {
+	l, now := newLimiter(3, time.Second), time.Now()
+	for i, want := range []time.Duration{0, 0, 0, time.Second} {
+		if got := l.take("a", now); got != want {
+			t.Errorf("request %d: wait %s, want %s", i, got, want)
+		}
+	}
+	if l.take("b", now) != 0 {
+		t.Error("one caller holds back another")
+	}
+	if l.take("a", now.Add(time.Second)) != 0 || l.take("a", now.Add(time.Second)) == 0 {
+		t.Error("wants one more each second")
+	}
+	// Many addresses do not wash away who is being held back.
+	now = now.Add(time.Second)
+	for i := range 3 * limiterMaxTracked {
+		l.take(strconv.Itoa(i), now)
+	}
+	if len(l.full) > limiterMaxTracked || l.take("a", now) == 0 {
+		t.Errorf("%d kept, or a caller got away", len(l.full))
+	}
+}
+
+func TestLimitListener(t *testing.T) {
+	raw, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLimitListener(raw, 8, 2)
+	defer l.Close()
+	got := make(chan net.Conn, 8)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			got <- c
+		}
+	}()
+	dial := func() net.Conn {
+		c, err := net.Dial("tcp", raw.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Close() })
+		return c
+	}
+	closed := func(c net.Conn) bool {
+		c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err := c.Read(make([]byte, 1))
+		return !errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	a, b := dial(), dial()
+	first := <-got
+	<-got
+	first.(*limitConn).kept.Store(true)
+	c := dial()
+	third := <-got
+	if closed(a) || !closed(b) || closed(c) {
+		t.Error("the oldest connection that is not kept has to give way")
+	}
+	third.(*limitConn).kept.Store(true)
+	if d := dial(); !closed(d) {
+		t.Error("more than allowed from one address")
+	}
+	first.Close()
+	first.Close()
+	e := dial()
+	<-got
+	if closed(e) || len(l.open) != 2 {
+		t.Errorf("a closed connection does not make room (%d open)", len(l.open))
+	}
+}
+
+// Somebody with many addresses holds every place on the join page.
+func TestLimitListenerManyAddresses(t *testing.T) {
+	l := newLimitListener(nil, 4, 2)
+	conn := func(from string) *limitConn { a, _ := net.Pipe(); return &limitConn{Conn: a, from: from, list: l} }
+	machine := conn("machine")
+	machine.kept.Store(true) // it is downloading, with a valid code
+	l.add(machine)
+	for i := range 20 {
+		if old, ok := l.add(conn(strconv.Itoa(i))); !ok || i >= 3 && old == nil || old == machine {
+			t.Fatalf("connection %d: %v %v", i, old, ok)
+		}
+	}
+	if len(l.open) != 4 || !slices.Contains(l.open, machine) {
+		t.Errorf("%d open", len(l.open))
+	}
+}
+
+// A caller that sends half a request, or does not read the answer, must not
+// keep the turn that all products share.
+func TestSlowCallerHoldsNobodyUp(t *testing.T) {
+	h, _ := testHub(t)
+	s := &server{hub: h, metric: h.metric}
+	api, err := s.handler(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(product string, body io.Reader) int {
+		k, err := h.addKey(admin, NewKey{Product: product, Name: "k"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest("POST", "/v1/devices", body)
+		r.Header.Set("Authorization", "Bearer "+k.Key)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		return w.Code
+	}
+	half, end := io.Pipe()
+	slow := make(chan int)
+	go func() { slow <- send("slow", half) }()
+	end.Write([]byte(`{"name":`))
+	start := time.Now()
+	if code := send("other", strings.NewReader(`{"name":"a"}`)); code != 201 || time.Since(start) > 2*time.Second {
+		t.Errorf("%d after %s", code, time.Since(start))
+	}
+	end.Write([]byte(`"b"}`))
+	end.Close()
+	if code := <-slow; code != 201 {
+		t.Errorf("the slow one: %d", code)
+	}
+}
+
+// One product floods the hub with changes while its owner takes the key away.
+func TestFloodOfChanges(t *testing.T) {
+	h, _ := testHub(t)
+	h.cfg.MaxDevices = 1000
+	h.net = slowNet{h.net}
+	s := &server{hub: h, metric: h.metric}
+	local, err := s.handler(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote, err := s.handler(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := client{t, local, ""}
+	var k CreatedKey
+	owner.do("POST", "/v1/keys", `{"product":"a","name":"k"}`, &k)
+	var wg sync.WaitGroup
+	var late, limited atomic.Int32
+	var revoked atomic.Bool
+	for i := range 300 {
+		wg.Go(func() {
+			r := httptest.NewRequest("POST", "/v1/devices", strings.NewReader(`{"name":"x`+strconv.Itoa(i)+`"}`))
+			r.RemoteAddr = "10.99.0." + strconv.Itoa(10+i%5) + ":1"
+			r.Header.Set("Authorization", "Bearer "+k.Key)
+			w := httptest.NewRecorder()
+			after := revoked.Load()
+			remote.ServeHTTP(w, r)
+			if w.Code == 429 {
+				limited.Add(1)
+				if w.Header().Get("Retry-After") == "" {
+					t.Error("does not say when to try again")
+				}
+			}
+			if w.Code == 201 && after {
+				late.Add(1)
+			}
+		})
+	}
+	time.Sleep(100 * time.Millisecond)
+	start := time.Now()
+	if code := owner.do("DELETE", "/v1/keys/"+k.APIKey.ID, "", nil); code != 204 {
+		t.Fatalf("revoke: %d", code)
+	}
+	revoked.Store(true)
+	took, have := time.Since(start), len(h.keys())
+	h.mu.Lock()
+	devices := len(h.state.Devices)
+	h.mu.Unlock()
+	if wg.Wait(); took > time.Second || have != 0 {
+		t.Errorf("the owner waited %s", took)
+	}
+	if n := len(h.state.Devices); n != devices || late.Load() != 0 {
+		t.Errorf("%d changes after the key was revoked", n-devices)
+	}
+	if limited.Load() == 0 {
+		t.Error("nothing was limited")
+	}
+}
+
+// slowNet takes as long as a real firewall.
+type slowNet struct{ Network }
+
+func (s slowNet) SetFirewall(c *Config, r string) error {
+	time.Sleep(20 * time.Millisecond)
+	return s.Network.SetFirewall(c, r)
+}
+
+func TestRuleLimits(t *testing.T) {
+	h, _ := testHub(t)
+	alpha, beta := testKey(t, h, "alpha"), testKey(t, h, "beta")
+	for _, who := range []Caller{alpha, beta} {
+		if _, err := h.add(who, NewDevice{Name: "a"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range maxProductRules {
+		h.state.Rules = append(h.state.Rules, Rule{"all:alpha", h.state.Devices[0].ID})
+	}
+	allow := RuleChange{Action: "allow", From: "all", To: "all"}
+	if _, err := h.changeRule(alpha, allow); status(err) != 409 {
+		t.Errorf("alpha has no limit: %v", err)
+	}
+	for _, who := range []Caller{beta, admin} {
+		if _, err := h.changeRule(who, allow); err != nil {
+			t.Errorf("alpha used up the rules of others: %v", err)
+		}
+	}
+}
+
+func TestVersions(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"v0.1.0", "v0.1.1", true}, {"v0.9.0", "v0.10.0", true}, {"v0.1.1", "v0.1.1", false}, {"v1.0.0", "v0.9.9", false}, {"dev", "v0.1.0", false}, {"v0.1.0", "dev", false}} {
+		if olderVersion(c.a, c.b) != c.want {
+			t.Errorf("%s older than %s is not %v", c.a, c.b, c.want)
 		}
 	}
 }

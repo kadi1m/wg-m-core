@@ -43,7 +43,7 @@ func (p *Programs) manifest() Manifest {
 func (p *Programs) serve(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("name")
 	if p.manifest().SHA256[name] == "" {
-		return &Error{404, "not_found", "there is no program for this kind of machine"}
+		return &Error{Status: 404, Code: "not_found", Message: "there is no program for this kind of machine"}
 	}
 	// Longer than other answers may take: this is several megabytes.
 	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Minute)); err != nil && !errors.Is(err, http.ErrNotSupported) {

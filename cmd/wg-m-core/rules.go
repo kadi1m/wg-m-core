@@ -34,7 +34,7 @@ func (s *State) side(who Caller, text string, to bool) (string, error) {
 			return "", invalid("the hub already reaches every machine")
 		}
 		if !who.Admin {
-			return "", &Error{403, "forbidden", "only the hub's owner can let machines reach the hub"}
+			return "", &Error{Status: 403, Code: "forbidden", Message: "only the hub's owner can let machines reach the hub"}
 		}
 		return sideHub, nil
 	}
@@ -56,7 +56,7 @@ func (s *State) side(who Caller, text string, to bool) (string, error) {
 			return s.Devices[i].ID, nil
 		}
 	}
-	return "", &Error{404, "not_found", fmt.Sprintf("there is no device called %q", text)}
+	return "", &Error{Status: 404, Code: "not_found", Message: fmt.Sprintf("there is no device called %q", text)}
 }
 
 // label is the opposite of side.
@@ -111,8 +111,34 @@ type RuleResult struct {
 	Still []RuleView `json:"still_allowed_by,omitempty"`
 }
 
+// Each product has its own number of rules, so none can use up another's.
+const (
+	maxRules        = 1000
+	maxProductRules = 200
+)
+
+// owner is the product whose own machines are on both sides of a rule. Any
+// other rule could only be made by the hub's owner.
+func (s *State) owner(r Rule) string {
+	of := func(side string) string {
+		if p, ok := strings.CutPrefix(side, allPrefix); ok {
+			return p
+		}
+		if i := s.device("", side); i >= 0 {
+			return s.Devices[i].Product
+		}
+		return adminProduct
+	}
+	if p := of(r.From); p == of(r.To) {
+		return p
+	}
+	return adminProduct
+}
+
 func (h *Hub) changeRule(who Caller, in RuleChange) (RuleResult, error) {
-	h.mu.Lock()
+	if err := h.lock(who); err != nil {
+		return RuleResult{}, err
+	}
 	defer h.mu.Unlock()
 	next := h.state.clone()
 	from, err := next.side(who, in.From, false)
@@ -135,8 +161,17 @@ func (h *Hub) changeRule(who Caller, in RuleChange) (RuleResult, error) {
 		if i >= 0 {
 			return out, nil
 		}
-		if len(next.Rules) >= 1000 {
-			return RuleResult{}, &Error{409, "limit_reached", "there are already 1000 rules"}
+		limit, owner, have := maxProductRules, next.owner(rule), 0
+		if who.Admin {
+			limit = maxRules
+		}
+		for _, r := range next.Rules {
+			if next.owner(r) == owner {
+				have++
+			}
+		}
+		if have >= limit {
+			return RuleResult{}, &Error{Status: 409, Code: "limit_reached", Message: fmt.Sprintf("there are already %d rules", have)}
 		}
 		next.Rules = append(next.Rules, rule)
 		if err := h.grant(next); err != nil {
@@ -151,7 +186,7 @@ func (h *Hub) changeRule(who Caller, in RuleChange) (RuleResult, error) {
 			for _, r := range out.Still {
 				msg += "; the rule for " + r.String() + " allows it"
 			}
-			return RuleResult{}, &Error{404, "not_found", msg}
+			return RuleResult{}, &Error{Status: 404, Code: "not_found", Message: msg}
 		}
 		next.Rules = slices.Delete(next.Rules, i, i+1)
 		return out, h.withdraw(next, who, "rule.deny", Device{Product: who.actor(), Name: out.Rule.String()}, "")
@@ -171,8 +206,10 @@ func (s *State) stillAllowed(rule Rule) []RuleView {
 }
 
 // rules lists what a caller may see: rules where both sides are its own.
-func (h *Hub) rules(who Caller) []RuleView {
-	h.mu.Lock()
+func (h *Hub) rules(who Caller) ([]RuleView, error) {
+	if err := h.lock(who); err != nil {
+		return nil, err
+	}
 	defer h.mu.Unlock()
 	own := func(side string) bool {
 		return who.Admin || side == allPrefix+who.Product || h.state.device(who.Product, side) >= 0
@@ -184,7 +221,7 @@ func (h *Hub) rules(who Caller) []RuleView {
 		}
 	}
 	slices.SortFunc(out, func(a, b RuleView) int { return strings.Compare(a.String(), b.String()) })
-	return out
+	return out, nil
 }
 
 // openPorts are the hub's own, for machines that a rule lets reach the hub.

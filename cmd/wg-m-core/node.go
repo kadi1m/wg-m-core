@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Node keeps one machine, or one container, connected to the hub.
@@ -78,7 +80,7 @@ func (n *Node) trust() bool { return n.local.Trust || n.cfg.TrustMaster }
 
 // apply loads the firewall. It always comes before the tunnel.
 func (n *Node) apply(s NodeState) error {
-	if err := n.net.SetFirewall(n.cfg, nodeRules(n.cfg.Iface, n.open(s))); err != nil {
+	if err := n.net.SetFirewall(n.cfg, nodeRules(n.cfg, n.open(s))); err != nil {
 		return fmt.Errorf("firewall: %w", err)
 	}
 	return nil
@@ -119,7 +121,7 @@ func (n *Node) change(c PortChange, byHub bool) ([]string, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if byHub && !n.trust() {
-		return nil, &Error{403, "not_trusted", "this machine does not let the hub open its ports"}
+		return nil, &Error{Status: 403, Code: "not_trusted", Message: "this machine does not let the hub open its ports"}
 	}
 	if c.Action == "close" {
 		ports, err := cleanPorts(c.Ports)
@@ -128,7 +130,7 @@ func (n *Node) change(c PortChange, byHub bool) ([]string, error) {
 		}
 		for _, p := range n.cfg.Open {
 			if slices.Contains(ports, p) || slices.Contains(ports, everyPort) {
-				return nil, &Error{409, "fixed", "port " + p + " is opened by WGMCORE_OPEN; change it there"}
+				return nil, &Error{Status: 409, Code: "fixed", Message: "port " + p + " is opened by WGMCORE_OPEN; change it there"}
 			}
 		}
 	}
@@ -152,7 +154,7 @@ func (n *Node) set(next NodeState) error {
 	}
 	if err != nil {
 		_ = n.apply(n.local)
-		return &Error{503, "unavailable", "the change could not be made: " + err.Error()}
+		return &Error{Status: 503, Code: "unavailable", Message: "the change could not be made: " + err.Error()}
 	}
 	n.local = next
 	select {
@@ -166,7 +168,7 @@ func (n *Node) setTrust(on bool) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if !on && n.cfg.TrustMaster {
-		return &Error{409, "fixed", "this is switched on by WGMCORE_TRUST_MASTER; change it there"}
+		return &Error{Status: 409, Code: "fixed", Message: "this is switched on by WGMCORE_TRUST_MASTER; change it there"}
 	}
 	next := n.local
 	next.Trust = on
@@ -186,8 +188,11 @@ func (n *Node) report() Report {
 // talk reports to the hub and carries out what it asks, if this machine has
 // said that it may.
 func (n *Node) talk(ctx context.Context) {
-	client := tunnelClient(n.cfg.Iface, holdReport+15*time.Second)
-	url := "http://" + n.cfg.Join.apiAddress() + "/v1/self"
+	hub, err := newReporter(n.cfg)
+	if err != nil {
+		slog.Error("cannot report to the hub", "error", err)
+		return
+	}
 	seen := map[string]OrderResult{} // an order may come twice when an answer got lost
 	var done []OrderResult
 	for ctx.Err() == nil {
@@ -208,7 +213,7 @@ func (n *Node) talk(ctx context.Context) {
 			case <-stop:
 			}
 		}()
-		orders, err := sendReport(reqCtx, client, url, rep)
+		orders, err := hub.send(reqCtx, rep)
 		changed := reqCtx.Err() != nil
 		close(stop)
 		cancel()
@@ -253,26 +258,66 @@ func (n *Node) talk(ctx context.Context) {
 	}
 }
 
-func sendReport(ctx context.Context, client *http.Client, url string, rep Report) (Orders, error) {
+// reporter sends this machine's reports to the hub.
+type reporter struct {
+	client *http.Client
+	url    string
+	key    []byte
+	once   string // what the hub wants signed next
+}
+
+func newReporter(c *Config) (*reporter, error) {
+	private, err := wgtypes.ParseKey(c.Join.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	key, err := reportKey(private, c.Join.HubKey)
+	if err != nil {
+		return nil, err
+	}
+	return &reporter{client: tunnelClient(c.Iface, holdReport+15*time.Second),
+		url: "http://" + c.Join.apiAddress() + "/v1/self", key: key}, nil
+}
+
+func (p *reporter) send(ctx context.Context, rep Report) (Orders, error) {
 	b, err := json.Marshal(rep)
 	if err != nil {
 		return Orders{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(b))
-	if err != nil {
-		return Orders{}, err
+	// The first try only fetches the text to sign when we do not have it,
+	// such as after a restart or when an answer got lost.
+	for range 3 {
+		req, err := http.NewRequestWithContext(ctx, "POST", p.url, bytes.NewReader(b))
+		if err != nil {
+			return Orders{}, err
+		}
+		used := p.once
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(signHeader, sign(p.key, signedReport, used, b))
+		res, err := p.client.Do(req)
+		if err != nil {
+			return Orders{}, err
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		res.Body.Close()
+		if err != nil {
+			return Orders{}, err
+		}
+		p.once = res.Header.Get(onceHeader)
+		if res.StatusCode != 200 && p.once != "" && p.once != used {
+			continue
+		}
+		if res.StatusCode != 200 {
+			return Orders{}, errors.New(res.Status)
+		}
+		// An answer can open ports here, so it has to be the hub's.
+		if !signed(p.key, signedAnswer, used, body, res.Header.Get(signHeader)) {
+			return Orders{}, errors.New("the answer is not signed by the hub")
+		}
+		var out Orders
+		return out, json.Unmarshal(body, &out)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
-	if err != nil {
-		return Orders{}, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return Orders{}, errors.New(res.Status)
-	}
-	var out Orders
-	return out, json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
+	return Orders{}, errors.New("the hub does not accept the reports")
 }
 
 func (n *Node) status() Status {
@@ -334,7 +379,7 @@ func (n *Node) handler() http.Handler {
 			return err
 		}
 		if in.Machine != "" {
-			return &Error{400, "not_the_hub", "only the hub can open ports on other machines; here, leave out the name"}
+			return &Error{Status: 400, Code: "not_the_hub", Message: "only the hub can open ports on other machines; here, leave out the name"}
 		}
 		open, err := n.change(in, false)
 		if err != nil {

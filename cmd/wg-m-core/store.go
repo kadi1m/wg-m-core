@@ -171,6 +171,12 @@ func usable(p netip.Prefix, a netip.Addr) bool {
 	return a.Is4() && p.Contains(a) && a != offset(p, 0) && a != offset(p, size-1)
 }
 
+// addressPromised: an open invite will give this address to its machine.
+func (s *State) addressPromised(a netip.Addr) bool {
+	now := time.Now()
+	return slices.ContainsFunc(s.Invites, func(i Invite) bool { return i.usable(now) && i.Device.Address == a.String() })
+}
+
 func (s *State) addressTaken(hub, a netip.Addr) bool {
 	return a == hub || slices.ContainsFunc(s.Devices, func(d Device) bool { return d.Address == a })
 }
@@ -182,7 +188,7 @@ func (s *State) freeAddress(p netip.Prefix, hub netip.Addr) (netip.Addr, error) 
 		first = 1 // too small to keep any back
 	}
 	for n := first; n < size-1; n++ {
-		if a := offset(p, n); !s.addressTaken(hub, a) {
+		if a := offset(p, n); !s.addressTaken(hub, a) && !s.addressPromised(a) {
 			return a, nil
 		}
 	}

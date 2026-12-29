@@ -18,10 +18,12 @@ const nftTable = "wgmcore"
 //   - everyone reaches the API and may ping the hub
 //   - everything else needs a Rule. The machine at the other end then lets
 //     in the ports it has opened, see nodeRules
-//   - nothing enters the network from other interfaces, unless trusted
+//   - nothing enters the network from other interfaces, unless trusted, and
+//     nobody there reaches the hub's address on the VPN
 //
-// Only replies are let through without a matching rule, so taking access away
-// also cuts connections that are already open.
+// A connection has two directions, and both need the rule: packets on their
+// way there, and the replies. So taking access away cuts what is open at once,
+// even a stream that only flows back.
 func firewallRules(c *Config, s *State) string {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
@@ -88,10 +90,11 @@ func firewallRules(c *Config, s *State) string {
 
 	w("\tchain input {")
 	w("\t\ttype filter hook input priority filter - 5; policy accept;")
-	w("\t\tip daddr %s tcp dport %d iifname != %s drop", c.Address, c.APIPort, local)
+	w("\t\tip daddr %s iifname != %s drop", c.Address, local)
 	w("\t\tiifname != %q accept", c.Iface)
+	w("\t\tmeta nfproto ipv6 drop")
 	w("\t\tct state related accept")
-	w("\t\tct state established ct direction reply accept")
+	w("\t\tct state established ct direction reply accept") // to what the hub itself started
 	w("\t\tip saddr @full accept")
 	w("\t\tip daddr != %s drop", c.Address)
 	w("\t\ticmp type echo-request accept")
@@ -99,23 +102,43 @@ func firewallRules(c *Config, s *State) string {
 	for _, r := range s.Rules {
 		if from := match(r.From, false); r.To == sideHub && from != "" {
 			for _, p := range portMatches(s.Open, matchPort) {
-				w("\t\tip saddr %s %saccept", from, p)
+				w("\t\tct direction original ip saddr %s %saccept", from, p)
 			}
 		}
 	}
 	w("\t\tdrop")
 	w("\t}")
 
+	// The hub may send whatever it likes, but what it answers to a machine
+	// needs the same rule as the question.
+	w("\tchain output {")
+	w("\t\ttype filter hook output priority filter - 5; policy accept;")
+	w("\t\toifname != %q accept", c.Iface)
+	w("\t\tmeta l4proto icmp accept")
+	w("\t\tct original ip saddr @full accept")
+	w("\t\ttcp sport %d accept", c.APIPort)
+	for _, r := range s.Rules {
+		if from := match(r.From, false); r.To == sideHub && from != "" {
+			for _, p := range portMatches(s.Open, matchAnswer) {
+				w("\t\tct original ip saddr %s %saccept", from, p)
+			}
+		}
+	}
+	w("\t\tct direction reply drop")
+	w("\t}")
+
 	w("\tchain forward {")
 	w("\t\ttype filter hook forward priority filter - 5; policy accept;")
+	w("\t\tct status dnat ct direction original ct original ip daddr %s iifname != %s drop", c.Address, local)
 	w("\t\tiifname != %q oifname != %q accept", c.Iface, c.Iface)
+	w("\t\tmeta nfproto ipv6 drop")
 	w("\t\tct state related accept")
-	w("\t\tct state established ct direction reply accept")
 	if len(c.Trusted) > 0 {
-		w("\t\tiifname %s accept", ifaceSet(c.Trusted))
+		w("\t\tiifname %s ct direction original accept", ifaceSet(c.Trusted))
+		w("\t\toifname %s ct direction reply accept", ifaceSet(c.Trusted))
 	}
-	w("\t\tiifname != %q drop", c.Iface)
-	w("\t\tip saddr @full accept")
+	w("\t\tct direction reply ct original ip saddr @full accept")
+	w("\t\tiifname %q ct direction original ip saddr @full accept", c.Iface)
 	for _, r := range s.Rules {
 		from := match(r.From, false)
 		if from == "" {
@@ -123,12 +146,12 @@ func firewallRules(c *Config, s *State) string {
 		}
 		if r.To == sideHub {
 			for _, p := range portMatches(s.Open, matchPublished) {
-				w("\t\tct status dnat ct original ip daddr %s ip saddr %s %saccept", c.Address, from, p)
+				w("\t\tct status dnat ct original ip daddr %s ct original ip saddr %s %saccept", c.Address, from, p)
 			}
 			continue
 		}
 		if to := match(r.To, true); to != "" {
-			w("\t\toifname %q ip saddr %s ip daddr %s accept", c.Iface, from, to)
+			w("\t\tiifname %q oifname %q ct original ip saddr %s ct original ip daddr %s accept", c.Iface, c.Iface, from, to)
 		}
 	}
 	w("\t\tdrop")
@@ -139,34 +162,55 @@ func firewallRules(c *Config, s *State) string {
 
 // nodeRules renders the table of a machine that is not the hub: what comes in
 // over the VPN gets to the ports opened here and nowhere else. This holds
-// whatever the hub does.
-func nodeRules(iface string, open []string) string {
+// whatever the hub does. Answers need the open port too, so closing one ends
+// what is already running.
+func nodeRules(c *Config, open []string) string {
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+	addr, local := c.Join.Address, ifaceSet(append([]string{"lo", c.Iface}, c.Trusted...))
 	w("table inet %s", nftTable)
 	w("delete table inet %s", nftTable)
 	w("table inet %s {", nftTable)
-	for _, hook := range []string{"input", "forward"} {
-		w("\tchain %s {", hook)
-		w("\t\ttype filter hook %s priority filter - 5; policy accept;", hook)
-		w("\t\tiifname != %q accept", iface)
-		w("\t\tct state related accept")
-		w("\t\tct state established ct direction reply accept")
-		if hook == "input" {
-			w("\t\ticmp type echo-request accept")
-			for _, p := range portMatches(open, matchPort) {
-				w("\t\t%saccept", p)
-			}
-		} else {
-			// Only to containers with a published port, never on to the
-			// machine's other networks.
-			for _, p := range portMatches(open, matchPublished) {
-				w("\t\tct status dnat %saccept", p)
-			}
-		}
-		w("\t\tdrop")
-		w("\t}")
+
+	w("\tchain input {")
+	w("\t\ttype filter hook input priority filter - 5; policy accept;")
+	w("\t\tip daddr %s iifname != %s drop", addr, local)
+	w("\t\tiifname != %q accept", c.Iface)
+	w("\t\tmeta nfproto ipv6 drop")
+	w("\t\tct state related accept")
+	w("\t\tct state established ct direction reply accept")
+	w("\t\ticmp type echo-request accept")
+	for _, p := range portMatches(open, matchPort) {
+		w("\t\tct direction original %saccept", p)
 	}
+	w("\t\tdrop")
+	w("\t}")
+
+	w("\tchain output {")
+	w("\t\ttype filter hook output priority filter - 5; policy accept;")
+	w("\t\toifname != %q accept", c.Iface)
+	w("\t\tmeta l4proto icmp accept")
+	for _, p := range portMatches(open, matchAnswer) {
+		w("\t\t%saccept", p)
+	}
+	w("\t\tct direction reply drop")
+	w("\t}")
+
+	// Only to containers with a published port, never on to the machine's
+	// other networks.
+	w("\tchain forward {")
+	w("\t\ttype filter hook forward priority filter - 5; policy accept;")
+	w("\t\tct status dnat ct direction original ct original ip daddr %s iifname != %s drop", addr, local)
+	w("\t\tiifname != %q oifname != %q accept", c.Iface, c.Iface)
+	w("\t\tmeta nfproto ipv6 drop")
+	w("\t\tct state related accept")
+	for _, p := range portMatches(open, matchPublished) {
+		w("\t\tct status dnat ct original ip daddr %s %saccept", addr, p)
+	}
+	w("\t\tiifname != %q ct direction original accept", c.Iface) // what containers here start
+	w("\t\tiifname %q ct direction reply accept", c.Iface)
+	w("\t\tdrop")
+	w("\t}")
 	w("}")
 	return b.String()
 }

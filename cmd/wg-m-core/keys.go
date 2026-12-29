@@ -105,7 +105,7 @@ func (h *Hub) addKey(who Caller, in NewKey) (CreatedKey, error) {
 	defer h.mu.Unlock()
 	next := h.state.clone()
 	if slices.ContainsFunc(next.Keys, func(o APIKey) bool { return o.Product == in.Product && o.Name == in.Name }) {
-		return CreatedKey{}, &Error{409, "name_in_use", "that product already has a key with that name"}
+		return CreatedKey{}, &Error{Status: 409, Code: "name_in_use", Message: "that product already has a key with that name"}
 	}
 	next.Keys = append(next.Keys, k)
 	if err := h.save(next); err != nil {
@@ -117,6 +117,10 @@ func (h *Hub) addKey(who Caller, in NewKey) (CreatedKey, error) {
 }
 
 func (k APIKey) public() APIKey { k.Hash = ""; return k }
+
+func (k APIKey) valid(now time.Time) bool { return k.ExpiresAt == nil || now.Before(*k.ExpiresAt) }
+
+var errKey = &Error{Status: 401, Code: "unauthorized", Message: "send a valid API key as: Authorization: Bearer " + keyPrefix + "..."}
 
 func (h *Hub) keys() []APIKey {
 	h.mu.Lock()
@@ -134,7 +138,7 @@ func (h *Hub) revokeKey(who Caller, id string) error {
 	next := h.state.clone()
 	i := slices.IndexFunc(next.Keys, func(k APIKey) bool { return k.ID == id })
 	if i < 0 {
-		return &Error{404, "not_found", "no such key"}
+		return &Error{Status: 404, Code: "not_found", Message: "no such key"}
 	}
 	k := next.Keys[i]
 	next.Keys = slices.Delete(next.Keys, i, i+1)
@@ -160,7 +164,7 @@ func (h *Hub) authenticate(raw string) (Caller, bool) {
 		if subtle.ConstantTimeCompare(sum, []byte(k.Hash)) != 1 {
 			continue
 		}
-		if k.ExpiresAt != nil && !now.Before(*k.ExpiresAt) {
+		if !k.valid(now) {
 			return Caller{}, false
 		}
 		if k.LastUsedAt == nil || now.Sub(*k.LastUsedAt) >= time.Minute {

@@ -18,6 +18,7 @@ Use `code` in your program; `message` is for people and may change.
 | 403 | the key may not do this | no |
 | 404 | your product has no such device or rule | no |
 | 409 | it clashes with what is there | no; for `name_in_use` after a lost answer, look the device up |
+| 429 `too_many` | too many requests | yes, after the seconds in `Retry-After` |
 | 503 `unavailable` | the hub could not do it, and nothing was changed | yes, after a few seconds |
 | 503 `pending` | it is saved, and the hub keeps trying to put it in place | no, check `/readyz` |
 

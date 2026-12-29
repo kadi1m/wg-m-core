@@ -31,12 +31,14 @@ main() {
     command -v nft >/dev/null 2>&1 || die "install the package nftables and paste the line again"
   fi
 
+  # The line sends the code in as a part of this script, and from here it goes
+  # on in a file and in the environment: never as an argument, which every user
+  # on this machine could see.
   code=$1
   shift
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   echo "==> downloading"
-  # The code goes in through a file, so other users cannot see it in ps.
   (umask 077; printf 'header = "Authorization: Bearer %s"\n' "$code" > "$tmp/auth")
   status=$(curl -sSk --retry 3 --pinnedpubkey "$pin" -K "$tmp/auth" -o "$tmp/wg-m-core" -w '%{http_code}' "$url/program/$kind") ||
     die "the download failed"

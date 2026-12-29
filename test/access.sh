@@ -23,11 +23,15 @@ no "a node does not" reach east 10.99.0.10 80
 
 # Someone on the same outside network as the hub, pointing the VPN range at it.
 docker run -d --name "$P-out" --network "$P-net" --cap-add NET_ADMIN wg-m-core-e2e-client >/dev/null
-HUB_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-hub")
+HUB_IP=$(ip_of hub)
 in_ out ip route add 10.99.0.0/24 via "$HUB_IP"
+in_ out ip route add 10.99.0.2/32 via "$(ip_of east)"
+docker run -d --name "$P-only" --network "container:$P-hub" wg-m-core-e2e-client socat TCP-LISTEN:7000,bind=10.99.0.1,fork EXEC:cat >/dev/null
 no "an outsider does not reach the API" in_ out curl -sf -m 2 http://10.99.0.1:8090/healthz
 no "an outsider does not reach the API on the public address" in_ out curl -sf -m 2 "http://$HUB_IP:8090/healthz"
 no "an outsider does not reach a node" reach out 10.99.0.2 80
+yes "a service on the hub's VPN address answers the VPN" reach phone 10.99.0.1 7000
+no "but not the network outside" reach out 10.99.0.1 7000
 
 hub device revoke laptop >/dev/null
 no "a revoked device is cut off" in_ laptop curl -sf -m 2 http://10.99.0.1:8090/healthz

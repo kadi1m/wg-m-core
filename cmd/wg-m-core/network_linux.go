@@ -227,18 +227,19 @@ func (k *kernel) SetFirewall(c *Config, rules string) error {
 		slog.Warn("could not open the host firewall; if devices cannot connect, allow the port there", "error", warn)
 	}
 	k.warned = warn
-	// Docker already turns this on; elsewhere the container may not be
-	// allowed to, and Forwarding() reports it.
-	if !k.Forwarding() {
-		_ = os.WriteFile(forwardFile, []byte("1"), 0)
+	// For the VPN only, so the machine does not become a router for its other
+	// networks. Docker already turns this on; elsewhere the container may not
+	// be allowed to, and Forwarding() reports it.
+	if !k.Forwarding(c.Iface) {
+		_ = os.WriteFile(forwardFile(c.Iface), []byte("1"), 0)
 	}
 	return nil
 }
 
-const forwardFile = "/proc/sys/net/ipv4/ip_forward"
+func forwardFile(iface string) string { return "/proc/sys/net/ipv4/conf/" + iface + "/forwarding" }
 
-func (k *kernel) Forwarding() bool {
-	b, err := os.ReadFile(forwardFile)
+func (k *kernel) Forwarding(iface string) bool {
+	b, err := os.ReadFile(forwardFile(iface))
 	return err == nil && strings.TrimSpace(string(b)) == "1"
 }
 

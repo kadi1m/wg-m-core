@@ -33,5 +33,5 @@ type Network interface {
 	// Down removes the interface and all firewall rules.
 	Down(c *Config) error
 	// Forwarding reports whether the kernel passes packets between devices.
-	Forwarding() bool
+	Forwarding(iface string) bool
 }

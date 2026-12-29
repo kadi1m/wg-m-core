@@ -17,6 +17,7 @@ type Invite struct {
 	Hash      string    `json:"hash"`
 	Device    NewDevice `json:"device"` // what a machine becomes; no name: its own host name
 	Replace   bool      `json:"replace,omitempty"`
+	ReplaceID string    `json:"replace_id,omitempty"` // that very device, not a later one with its name
 	Uses      int       `json:"uses"`
 	Joined    []Joined  `json:"joined,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -96,16 +97,20 @@ func (h *Hub) invite(who Caller, in NewInvite) (CreatedInvite, error) {
 	h.dropOldInvites(now)
 	next := h.state.clone()
 	if len(next.Invites) >= maxInvites {
-		return CreatedInvite{}, &Error{409, "limit_reached", "there are already 50 open invites; cancel some first"}
+		return CreatedInvite{}, &Error{Status: 409, Code: "limit_reached", Message: "there are already 50 open invites; cancel some first"}
 	}
 	// Say so now and not on the new machine.
+	replaceID := ""
 	if name := in.Device.Name; name != "" {
 		i := next.named(in.Device.Product, name)
 		if in.Replace && i < 0 {
-			return CreatedInvite{}, &Error{404, "not_found", "there is no device called " + name + " to replace"}
+			return CreatedInvite{}, &Error{Status: 404, Code: "not_found", Message: "there is no device called " + name + " to replace"}
+		}
+		if in.Replace {
+			replaceID = next.Devices[i].ID
 		}
 		if !in.Replace && i >= 0 {
-			return CreatedInvite{}, &Error{409, "name_in_use", "there is already a device called " + name + "; to set that machine up again, use --replace"}
+			return CreatedInvite{}, &Error{Status: 409, Code: "name_in_use", Message: "there is already a device called " + name + "; to set that machine up again, use --replace"}
 		}
 	} else if in.Replace {
 		return CreatedInvite{}, invalid("say which device to replace")
@@ -113,7 +118,7 @@ func (h *Hub) invite(who Caller, in NewInvite) (CreatedInvite, error) {
 	if in.Replace && in.Device.Address != "" {
 		return CreatedInvite{}, invalid("a replaced device keeps its address")
 	}
-	inv := Invite{ID: newID("i_"), Hash: hashKey(code), Device: in.Device, Replace: in.Replace,
+	inv := Invite{ID: newID("i_"), Hash: hashKey(code), Device: in.Device, Replace: in.Replace, ReplaceID: replaceID,
 		Uses: in.Uses, CreatedAt: now, ExpiresAt: now.Add(time.Duration(in.Minutes) * time.Minute)}
 	next.Invites = append(next.Invites, inv)
 	if err := h.save(next); err != nil {
@@ -142,7 +147,7 @@ func (h *Hub) cancelInvite(who Caller, id string) error {
 	next := h.state.clone()
 	i := slices.IndexFunc(next.Invites, func(i Invite) bool { return i.ID == id })
 	if i < 0 {
-		return &Error{404, "not_found", "no such invite"}
+		return &Error{Status: 404, Code: "not_found", Message: "no such invite"}
 	}
 	d := next.Invites[i].Device
 	next.Invites = slices.Delete(next.Invites, i, i+1)
@@ -170,12 +175,20 @@ func (h *Hub) invitesOpen() bool {
 }
 
 // errCode is the one answer for a wrong, used-up, expired or cancelled code.
-var errCode = &Error{403, "bad_code", "this join code is not valid any more: make a new one on the hub with `wg-m-core invite`"}
+var errCode = &Error{Status: 403, Code: "bad_code", Message: "this join code is not valid any more: make a new one on the hub with `wg-m-core invite`"}
 
 // findInvite returns the open invite for a code. The caller holds the lock.
 func (s *State) findInvite(code string, now time.Time) int {
 	hash := hashKey(code)
 	return slices.IndexFunc(s.Invites, func(i Invite) bool { return i.Hash == hash && i.open(now) })
+}
+
+// promised: an open invite was made for a machine with this name, so a host
+// that happens to have it gets another one.
+func (s *State) promised(product, name string, now time.Time) bool {
+	return slices.ContainsFunc(s.Invites, func(i Invite) bool {
+		return i.usable(now) && i.Device.Product == product && i.Device.Name == name
+	})
 }
 
 func (h *Hub) codeValid(code string) bool {
@@ -242,7 +255,10 @@ func (h *Hub) join(in JoinRequest, remote, trace string) (Join, error) {
 
 	var d Device
 	if inv.Replace {
-		i := next.named(inv.Device.Product, inv.Device.Name)
+		i := next.device("", inv.ReplaceID)
+		if inv.ReplaceID == "" { // made by version 0.1.0
+			i = next.named(inv.Device.Product, inv.Device.Name)
+		}
 		if i < 0 {
 			return Join{}, errCode
 		}
@@ -258,9 +274,9 @@ func (h *Hub) join(in JoinRequest, remote, trace string) (Join, error) {
 		if want.Name == "" {
 			base := hostName(in.Host)
 			want.Name = base
-			for i := 2; next.named(want.Product, want.Name) >= 0; i++ {
+			for i := 2; next.named(want.Product, want.Name) >= 0 || next.promised(want.Product, want.Name, now); i++ {
 				if i > 99 {
-					return Join{}, &Error{409, "name_in_use", "too many devices are called " + base}
+					return Join{}, &Error{Status: 409, Code: "name_in_use", Message: "too many devices are called " + base}
 				}
 				want.Name = fmt.Sprintf("%s-%d", base, i)
 			}

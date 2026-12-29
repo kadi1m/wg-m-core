@@ -42,7 +42,7 @@ const usage = `usage, on the hub:
 on a machine that joined with an invite:
 
   wg-m-core status
-  wg-m-core update                       get the version the hub has
+  wg-m-core update [--older]             get the version the hub has
   wg-m-core leave                        take this machine off the VPN
 
 anywhere:
@@ -303,10 +303,12 @@ func makeInvite(args []string) error {
 		what = fmt.Sprintf("%d machines", c.Uses)
 	}
 	fmt.Printf("Invite %s for %s, good for %s. Paste one line on the new machine.\n\n", c.ID, what, time.Until(c.ExpiresAt).Round(time.Minute))
-	fmt.Printf("Linux:\n\ncurl -fsSk --pinnedpubkey '%s' %s/ | sudo sh -s -- %s%s\n\n", c.Pin, c.URL, c.Code, extra)
+	// Everybody on a machine can see the arguments of its programs, so the code
+	// must not be one. echo is part of the shell and does not show up there.
+	fmt.Printf("Linux:\n\n{ echo 'set -- %s%s'; curl -fsSk --pinnedpubkey '%s' %s/; } | sudo sh\n\n", c.Code, extra, c.Pin, c.URL)
 	fmt.Printf("Windows (experimental), in PowerShell as administrator:\n\n"+
-		"curl.exe -fsSk --pinnedpubkey '%s' %s/windows -o \"$env:TEMP\\wgm.ps1\"; if ($?) { powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\wgm.ps1\" %s }\n",
-		c.Pin, c.URL, c.Code)
+		"$env:WGMCORE_CODE='%s'; curl.exe -fsSk --pinnedpubkey '%s' %s/windows -o \"$env:TEMP\\wgm.ps1\"; if ($?) { powershell -ExecutionPolicy Bypass -File \"$env:TEMP\\wgm.ps1\" }; $env:WGMCORE_CODE=$null\n",
+		c.Code, c.Pin, c.URL)
 	return nil
 }
 
@@ -469,6 +471,9 @@ func printDevices(list []DeviceStatus) error {
 			yes = "yes"
 		}
 		ver, open, trust := "-", "-", "-"
+		if d.Outdated {
+			ver = "update it"
+		}
 		if r := d.Report; r != nil {
 			ver, open, trust = r.Version, "none", "no"
 			if len(r.Open) > 0 {

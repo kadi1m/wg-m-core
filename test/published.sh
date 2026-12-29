@@ -31,6 +31,9 @@ no "but does not reach a container's own address" reach sly 172.30.99.2 9999
 
 listen dev 80
 inner() { docker exec "$P-db" ip netns exec db "$@"; }
+docker run -d --name "$P-out" --network "$P-net" --cap-add NET_ADMIN wg-m-core-e2e-client >/dev/null
+in_ out ip route add 10.99.0.1/32 via "$(ip_of hub)"
+no "a published port on the VPN address is closed to the outside" reach out 10.99.0.1 5432
 yes "a trusted container reaches the API" inner curl -sf -m 2 http://10.99.0.1:8090/healthz
 yes "a trusted container reaches a node" inner nc -z -w 2 10.99.0.10 80
 

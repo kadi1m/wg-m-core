@@ -51,5 +51,30 @@ sleep 1; before=$(wc -l < "/tmp/$P.open"); sleep 3; after=$(wc -l < "/tmp/$P.ope
 [ "$before" -gt 0 ] && [ "$before" = "$after" ] && ok "taking access away cuts open connections" || bad "taking access away cuts open connections ($before, $after)"
 rm -f "/tmp/$P.open"
 
+# A product that sends changes as fast as it can, and its owner who has enough.
+docker run -d --name "$P-flood" --network "container:$P-adev" wg-m-core-e2e-client bash -c "
+  one() { while :; do curl -s -m 20 -o /dev/null -X POST -H 'Authorization: Bearer $KEY_A' -d '{\"action\":\"'\$1'\",\"from\":\"all\",\"to\":\"all\"}' http://10.99.0.1:8090/v1/rules; done; }
+  for i in \$(seq 100); do one allow & one deny & done; wait" >/dev/null
+sleep 4
+T=$(date +%s%N); hub device list >/dev/null; A=$(((  $(date +%s%N) - T) / 1000000))
+[ $A -lt 3000 ] && ok "a flood of changes does not lock the owner out" || bad "a flood of changes does not lock the owner out ($A ms)"
+[ "$(code "$KEY_B" GET /v1/devices)" = 200 ] && ok "nor other products" || bad "nor other products"
+ID=$(hub key list | awk '$2=="alpha"{print $1}')
+T=$(date +%s%N); hub key revoke "$ID" >/dev/null; A=$(((  $(date +%s%N) - T) / 1000000))
+[ $A -lt 3000 ] && ok "the key is revoked at once" || bad "the key is revoked at once ($A ms)"
+N=$(docker exec "$P-hub" sh -c 'grep -c rule. /data/audit.log'); sleep 3
+[ "$N" -gt 5 ] && [ "$(docker exec "$P-hub" sh -c 'grep -c rule. /data/audit.log')" = "$N" ] && ok "and nothing it sent happens after that" || bad "and nothing it sent happens after that"
+docker rm -f "$P-flood" >/dev/null
+
+# A product that starts a change and never finishes sending it.
+KEY_C=$(hub key add gamma main 2>/dev/null)
+docker run -d --name "$P-slow" --network "container:$P-adev" wg-m-core-e2e-client bash -c "
+  half() { exec 3<>/dev/tcp/10.99.0.1/8090; printf 'POST /v1/rules HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer $KEY_C\r\nContent-Length: 50\r\n\r\n{' >&3; sleep 9; }
+  while :; do (half) & sleep 1; done" >/dev/null
+sleep 3
+T=$(date +%s%N); C=$(code "$KEY_B" POST /v1/rules -d '{"action":"allow","from":"all","to":"all"}'); A=$(((  $(date +%s%N) - T) / 1000000))
+[ "$C" = 200 ] && [ $A -lt 2000 ] && ok "a slow product does not hold up the others" || bad "a slow product does not hold up the others ($C, $A ms)"
+docker rm -f "$P-slow" >/dev/null
+
 [ "$(docker logs "$P-hub" 2>&1 | grep -cE 'wgk_live_|wgj1_|PrivateKey')" = 0 ] && ok "no secrets in the log" || bad "no secrets in the log"
 finish

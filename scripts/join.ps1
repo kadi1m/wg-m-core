@@ -1,6 +1,8 @@
 # Puts this Windows PC on the wg-m-core VPN. Sent by the hub.
-param([Parameter(Mandatory)][string]$Code, [switch]$DryRun)
+# The code comes in through the environment: arguments show up in the task list.
+param([string]$Code = $env:WGMCORE_CODE, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
+$env:WGMCORE_CODE = $null
 $url = '@URL@'
 $pin = '@PIN@'
 $name = 'wg-m-core'
@@ -13,6 +15,39 @@ $ascii = [Text.Encoding]::ASCII
 
 function Stop-Join([string]$Text) { Write-Host "wg-m-core: $Text" -ForegroundColor Red; exit 1 }
 
+# Any user may make folders in ProgramData. Whoever made one keeps control over
+# it, so a folder is only good when it and all in it belong to somebody trusted,
+# and nobody else may open them.
+function Test-PrivateFolder([string]$Path, [string[]]$Trusted) {
+    $folder = Get-Item -LiteralPath $Path -Force
+    if (-not $folder.PSIsContainer -or -not (Get-Acl -LiteralPath $Path).AreAccessRulesProtected) { return $false }
+    $sid = [Security.Principal.SecurityIdentifier]
+    foreach ($item in @($folder) + @(Get-ChildItem -LiteralPath $Path -Force)) {
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        $acl = $item.GetAccessControl()
+        if ($acl.GetOwner($sid).Value -notin $Trusted) { return $false }
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+            if ($rule.IdentityReference.Value -notin $Trusted) { return $false }
+        }
+    }
+    return $true
+}
+
+# The folder gets its permissions as it is made, so there is no moment in which
+# somebody else can open it. A folder that is not good is moved out of the way.
+function New-PrivateFolder([string]$Path, [string[]]$Trusted, [string]$Owner) {
+    if (Test-Path -LiteralPath $Path) {
+        if (Test-PrivateFolder $Path $Trusted) { return }
+        Rename-Item -LiteralPath $Path -NewName ("{0}.old-{1}" -f (Split-Path $Path -Leaf), [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    }
+    $sddl = "O:${Owner}G:${Owner}D:P" + (-join ($Trusted | ForEach-Object { "(A;OICI;FA;;;$_)" }))
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm($sddl)
+    [IO.Directory]::CreateDirectory($Path, $acl) | Out-Null
+    if (-not (Test-PrivateFolder $Path $Trusted)) { throw 'somebody else can open it' }
+}
+
+if (-not $Code) { Stop-Join 'the code is missing: paste the whole line' }
 $me = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $DryRun -and -not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Stop-Join 'open PowerShell as administrator and paste the line again'
@@ -26,11 +61,14 @@ if (-not (Test-Path "$wgDir\wireguard.exe")) {
     if (-not (Test-Path "$wgDir\wireguard.exe")) { Stop-Join 'WireGuard did not install; get it from https://www.wireguard.com/install/ and paste the line again' }
 }
 
-# This folder holds the private key, so only administrators may open it.
-New-Item -ItemType Directory -Force $dir | Out-Null
-if (-not $DryRun) {
-    icacls $dir /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-    if ($LASTEXITCODE -ne 0) { Stop-Join "could not protect $dir" }
+# This folder holds the private key, so only administrators and the system may
+# open it.
+if ($DryRun) {
+    New-Item -ItemType Directory -Force $dir | Out-Null
+} else {
+    $admins = 'S-1-5-32-544'
+    try { New-PrivateFolder $dir @('S-1-5-18', $admins) $admins }
+    catch { Stop-Join "could not protect $dir ($($_.Exception.Message)); delete that folder and paste the line again" }
 }
 
 # The same code gets the same key, so pasting the line again after a dropped

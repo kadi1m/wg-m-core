@@ -157,7 +157,7 @@ func (h *Hub) grant(next State) error {
 		if undo := h.apply(&h.state); undo != nil {
 			h.problem = undo
 		}
-		return &Error{503, "unavailable", "the change could not be applied: " + err.Error()}
+		return &Error{Status: 503, Code: "unavailable", Message: "the change could not be applied: " + err.Error()}
 	}
 	h.state = next
 	return nil
@@ -167,13 +167,13 @@ func (h *Hub) grant(next State) error {
 // even if we crash, then the kernel. It is in the audit log once it is saved.
 func (h *Hub) withdraw(next State, who Caller, action string, d Device, detail string) error {
 	if err := h.save(next); err != nil {
-		return &Error{503, "unavailable", "the change could not be saved: " + err.Error()}
+		return &Error{Status: 503, Code: "unavailable", Message: "the change could not be saved: " + err.Error()}
 	}
 	h.state = next
 	h.audit.write(who, action, d.Product, d.Name, detail)
 	if err := h.apply(&h.state); err != nil {
 		h.problem = err
-		return &Error{503, "pending", "saved, but the network has not taken it yet; retrying every few seconds: " + err.Error()}
+		return &Error{Status: 503, Code: "pending", Message: "saved, but the network has not taken it yet; retrying every few seconds: " + err.Error()}
 	}
 	return nil
 }
@@ -183,20 +183,47 @@ type Error struct {
 	Status  int
 	Code    string
 	Message string
+	Retry   time.Duration // when to try again, if that helps
 }
 
 func (e *Error) Error() string { return e.Message }
 
 func invalid(format string, a ...any) error {
-	return &Error{400, "invalid", fmt.Sprintf(format, a...)}
+	return &Error{Status: 400, Code: "invalid", Message: fmt.Sprintf(format, a...)}
 }
 
-var errNotFound = &Error{404, "not_found", "no such device"}
+var errNotFound = &Error{Status: 404, Code: "not_found", Message: "no such device"}
 
 func newID(prefix string) string {
 	b := make([]byte, 8)
 	rand.Read(b) // never fails
 	return prefix + hex.EncodeToString(b)
+}
+
+// lock starts work for a caller. The caller unlocks h.mu, unless there is an
+// error: a key that was revoked or ran out while its request waited is refused
+// here, so nothing it sent happens afterwards.
+func (h *Hub) lock(who Caller) error {
+	h.mu.Lock()
+	now := time.Now()
+	if who.Admin || slices.ContainsFunc(h.state.Keys, func(k APIKey) bool { return k.ID == who.KeyID && k.valid(now) }) {
+		return nil
+	}
+	h.mu.Unlock()
+	return errKey
+}
+
+// reportKey is the secret that the hub shares with one machine.
+func (h *Hub) reportKey(id string) ([]byte, error) {
+	h.mu.Lock()
+	i := h.state.device("", id)
+	if i < 0 {
+		h.mu.Unlock()
+		return nil, errNotFound
+	}
+	public := h.state.Devices[i].PublicKey
+	h.mu.Unlock()
+	return h.machines.key(id, public, h.key)
 }
 
 // deviceAt finds the device behind an address on the VPN.
@@ -248,7 +275,7 @@ func (h *Hub) newKeys(s *State, given string) (private, public string, err error
 		return "", "", invalid("public_key is not a WireGuard public key")
 	}
 	if k == h.key.PublicKey() || slices.ContainsFunc(s.Devices, func(d Device) bool { return d.PublicKey == k.String() }) {
-		return "", "", &Error{409, "key_in_use", "that public key cannot be used here"}
+		return "", "", &Error{Status: 409, Code: "key_in_use", Message: "that public key cannot be used here"}
 	}
 	return "", k.String(), nil
 }
@@ -264,16 +291,18 @@ func (h *Hub) created(d Device, private string) Created {
 
 func (h *Hub) add(who Caller, in NewDevice) (Created, error) {
 	if !who.Admin && (in.Product != "" || in.Address != "") {
-		return Created{}, &Error{403, "forbidden", "only the hub's owner can choose the product or the address"}
+		return Created{}, &Error{Status: 403, Code: "forbidden", Message: "only the hub's owner can choose the product or the address"}
 	}
 	if !who.Admin {
 		in.Product = who.Product
 	}
-	h.mu.Lock()
+	if err := h.lock(who); err != nil {
+		return Created{}, err
+	}
 	defer h.mu.Unlock()
 	next := h.state.clone()
 	if !who.Admin && next.count(who.Product) >= h.cfg.MaxDevices {
-		return Created{}, &Error{409, "limit_reached", fmt.Sprintf("this product already has %d devices", h.cfg.MaxDevices)}
+		return Created{}, &Error{Status: 409, Code: "limit_reached", Message: fmt.Sprintf("this product already has %d devices", h.cfg.MaxDevices)}
 	}
 	d, private, err := h.insert(&next, in)
 	if err != nil {
@@ -321,16 +350,16 @@ func (h *Hub) insert(s *State, in NewDevice) (Device, string, error) {
 		return Device{}, "", err
 	}
 	if s.named(in.Product, in.Name) >= 0 {
-		return Device{}, "", &Error{409, "name_in_use", "there is already a device with that name"}
+		return Device{}, "", &Error{Status: 409, Code: "name_in_use", Message: "there is already a device with that name"}
 	}
 	var addr netip.Addr
 	var err error
 	if in.Address != "" {
 		if addr = netip.MustParseAddr(in.Address); s.addressTaken(h.cfg.Address, addr) {
-			return Device{}, "", &Error{409, "address_in_use", "that address is taken"}
+			return Device{}, "", &Error{Status: 409, Code: "address_in_use", Message: "that address is taken"}
 		}
 	} else if addr, err = s.freeAddress(h.cfg.Subnet, h.cfg.Address); err != nil {
-		return Device{}, "", &Error{409, "network_full", err.Error()}
+		return Device{}, "", &Error{Status: 409, Code: "network_full", Message: err.Error()}
 	}
 	private, public, err := h.newKeys(s, in.PublicKey)
 	if err != nil {
@@ -344,7 +373,9 @@ func (h *Hub) insert(s *State, in NewDevice) (Device, string, error) {
 
 // rotate gives a device a new key. The old one stops working at once.
 func (h *Hub) rotate(who Caller, id, givenKey string) (Created, error) {
-	h.mu.Lock()
+	if err := h.lock(who); err != nil {
+		return Created{}, err
+	}
 	defer h.mu.Unlock()
 	next := h.state.clone()
 	i := next.device(who.scope(), id)
@@ -364,7 +395,9 @@ func (h *Hub) rotate(who Caller, id, givenKey string) (Created, error) {
 }
 
 func (h *Hub) revoke(who Caller, id string) error {
-	h.mu.Lock()
+	if err := h.lock(who); err != nil {
+		return err
+	}
 	defer h.mu.Unlock()
 	next := h.state.clone()
 	i := next.device(who.scope(), id)
@@ -387,14 +420,17 @@ type DeviceStatus struct {
 	RxBytes       int64      `json:"rx_bytes"`
 	TxBytes       int64      `json:"tx_bytes"`
 	Report        *Report    `json:"report"` // what the machine says about itself
+	Outdated      bool       `json:"outdated,omitempty"`
 }
 
 func (h *Hub) devices(who Caller) ([]DeviceStatus, error) {
-	h.mu.Lock()
+	if err := h.lock(who); err != nil {
+		return nil, err
+	}
 	defer h.mu.Unlock()
 	peers, err := h.net.Peers(h.cfg.Iface)
 	if err != nil {
-		return nil, &Error{503, "unavailable", "cannot read the interface: " + err.Error()}
+		return nil, &Error{Status: 503, Code: "unavailable", Message: "cannot read the interface: " + err.Error()}
 	}
 	byKey := make(map[string]PeerStatus, len(peers))
 	for _, p := range peers {
@@ -411,7 +447,7 @@ func (h *Hub) devices(who Caller) ([]DeviceStatus, error) {
 			t := p.LastHandshake.UTC().Truncate(time.Second)
 			s.LastHandshake, s.Connected = &t, time.Since(t) < connectedFor
 		}
-		s.Report = h.machines.report(d.ID)
+		s.Report, s.Outdated = h.machines.last(d.ID)
 		out = append(out, s)
 	}
 	slices.SortFunc(out, func(a, b DeviceStatus) int { return a.Address.Compare(b.Address) })

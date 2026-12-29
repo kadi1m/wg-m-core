@@ -23,13 +23,15 @@ curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-
 sudo wg-m-core update
 ```
 
-It gets the program from your hub, over the VPN. If the new version does not connect, it goes back to the old one.
+It gets the program from your hub, over the VPN. If the new version does not connect, it goes back to the old one. If you took the hub back to an older version, add `--older`.
 
 This shows which version each machine runs:
 
 ```sh title="On the hub"
 sudo wg-m-core device list
 ```
+
+`update it` in that list means that the machine is too old to tell the hub about itself.
 
 ## An app in a container
 

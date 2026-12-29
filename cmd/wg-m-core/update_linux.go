@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -16,13 +17,19 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 const programPath = "/usr/local/bin/wg-m-core"
 
 // update brings this machine to the version its hub runs, and goes back to the
 // old one if the new one does not connect.
-func update() error {
+func update(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	older := fs.Bool("older", false, "also when the hub has an older version than this machine")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if os.Geteuid() != 0 {
 		return errors.New("run this as root")
 	}
@@ -30,9 +37,22 @@ func update() error {
 	if err != nil {
 		return err
 	}
+	private, err := wgtypes.ParseKey(j.PrivateKey)
+	if err != nil {
+		return err
+	}
+	key, err := reportKey(private, j.HubKey)
+	if err != nil {
+		return err
+	}
 	client := tunnelClient("wg-m-core", 5*time.Minute)
 	get := func(path string) (io.ReadCloser, error) {
-		res, err := client.Get("http://" + j.apiAddress() + path)
+		req, err := http.NewRequest("GET", "http://"+j.apiAddress()+path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set(signHeader, sign(key, signedProgram, "", []byte(path)))
+		res, err := client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("cannot reach the hub over the VPN: %w", err)
 		}
@@ -63,7 +83,11 @@ func update() error {
 		return nil
 	}
 
-	fmt.Printf("==> updating from %s to %s\n", version, m.Version)
+	if olderVersion(m.Version, version) && !*older {
+		return fmt.Errorf("the hub has %s, which is older than the %s here; update the hub first, or to go back anyway, run: sudo wg-m-core update --older", printable(m.Version), version)
+	}
+
+	fmt.Printf("==> updating from %s to %s\n", version, printable(m.Version))
 	if body, err = get("/v1/program/" + kind); err != nil {
 		return err
 	}
@@ -112,7 +136,7 @@ func update() error {
 		return errors.New("the update was undone; this machine is connected with the version it had")
 	}
 	_ = os.Remove(old)
-	fmt.Println("updated and connected:", m.Version)
+	fmt.Println("updated and connected:", printable(m.Version))
 	return nil
 }
 

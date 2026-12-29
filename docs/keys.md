@@ -37,4 +37,14 @@ sudo wg-m-core key revoke {{KEY_ID}}
 
 **If a key leaks**, revoke it; that works at once. Whoever has it also needs to be on the VPN to use it.
 
-A product can have 50 devices unless the hub is set up otherwise. There is no limit on requests.
+## Limits
+
+| What | Limit |
+|---|---|
+| devices of a product | 50, unless the hub is [set up](../settings/) otherwise |
+| rules of a product | 200 |
+| changes by a product | 60 at once, then one a second |
+| requests from one address | 120 at once, then 20 a second |
+| connections from one address | 64; a new one closes the oldest |
+
+With too many changes or requests, the answer is a 429 with a `Retry-After` header: the number of seconds to wait. The limits of one product do not affect another, and your own commands on the hub have none.

@@ -60,8 +60,26 @@ machine() {
   done
 }
 # line [ARGS]: the Linux line that `wg-m-core invite ARGS` prints
-line() { hub invite "$@" | grep '^curl -fsSk'; }
-paste() { in_ "$1" sh -c "$2"; }
+line() { hub invite "$@" | grep '^{ echo'; }
+code_in() { echo "$1" | sed "s/.*set -- \([^ ']*\).*/\1/"; }
+# As typed into a shell, so the line itself is not an argument of anything.
+paste() { echo "$2" | in_ "$1" sh; }
+ip_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-$1"; }
+# stream_ends NAME ADDRESS PORT COMMAND...: web asks once over UDP and then only
+# listens. Does the command stop what keeps flowing back?
+stream_ends() {
+  local name=$1 to=$2 port=$3 a b c; shift 3
+  in_ web sh -c "{ echo go; sleep 12; } | nc -u -w 12 $to $port" > "/tmp/$P.udp" 2>/dev/null &
+  sleep 2; a=$(wc -l < "/tmp/$P.udp"); "$@" >/dev/null; sleep 1
+  b=$(wc -l < "/tmp/$P.udp"); sleep 2; c=$(wc -l < "/tmp/$P.udp")
+  [ "$a" -gt 0 ] && [ "$b" = "$c" ] && ok "$name" || bad "$name ($a, $b, $c)"
+  rm -f "/tmp/$P.udp"
+}
+# streamer CONTAINER PORT [ARGS]: sends a line every 0.1 s to whoever asked once
+streamer() {
+  docker run -d --name "$P-stream-$1-$2" --network "container:$P-$1" wg-m-core-e2e-client \
+    socat "UDP-LISTEN:$2,fork,reuseaddr" 'SYSTEM:while echo x; do sleep 0.1; done' >/dev/null
+}
 api_ok() { in_ "$1" curl -sf -m 2 http://10.99.0.1:8090/healthz; }
 
 # doc PAGE TEXT [NAME=VALUE...]: the command with TEXT in it from the docs, filled in

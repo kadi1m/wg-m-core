@@ -38,16 +38,13 @@ type JoinServer struct {
 	pin   string // as curl wants it: sha256//...
 	progs *Programs
 
-	mu    sync.Mutex
-	srv   *http.Server
-	limit map[string]int // requests per address in this minute
-	reset time.Time
+	limit *limiter // requests per address
+
+	mu  sync.Mutex
+	srv *http.Server
 }
 
-const (
-	joinConnections = 64 // at the same time
-	joinPerMinute   = 60 // requests from one address
-)
+const joinPerMinute = 60
 
 func newJoinServer(h *Hub, progs *Programs) (*JoinServer, error) {
 	key, err := loadJoinKey(h.cfg.path("join.key"))
@@ -72,7 +69,7 @@ func newJoinServer(h *Hub, progs *Programs) (*JoinServer, error) {
 		return nil, err
 	}
 	return &JoinServer{
-		hub: h, progs: progs, pin: pinOf(leaf), limit: map[string]int{},
+		hub: h, progs: progs, pin: pinOf(leaf), limit: newLimiter(joinPerMinute, time.Minute/joinPerMinute),
 		cert: tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key},
 	}, nil
 }
@@ -135,18 +132,19 @@ func (j *JoinServer) sync() error {
 func (j *JoinServer) open() error {
 	l, err := net.Listen("tcp", fmt.Sprintf(":%d", j.hub.cfg.Port))
 	if err != nil {
-		return &Error{503, "unavailable", "the join page cannot open: " + err.Error()}
+		return &Error{Status: 503, Code: "unavailable", Message: "the join page cannot open: " + err.Error()}
 	}
 	srv := &http.Server{
 		Handler:           j.handler(),
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: handshakeTime, // so idle connections do not keep others out
 		ReadTimeout:       20 * time.Second,
 		WriteTimeout:      5 * time.Minute, // the program, over a slow line
 		IdleTimeout:       20 * time.Second,
 		MaxHeaderBytes:    8 << 10,
+		ConnContext:       withConn,
 		ErrorLog:          slog.NewLogLogger(slog.DiscardHandler, slog.LevelDebug), // scanners' failed handshakes
 	}
-	tl := tls.NewListener(&limitListener{Listener: l, slots: make(chan struct{}, joinConnections)},
+	tl := tls.NewListener(newLimitListener(l, joinConnections, joinPerAddress),
 		&tls.Config{Certificates: []tls.Certificate{j.cert}, MinVersion: tls.VersionTLS12})
 	go func() {
 		if err := srv.Serve(tl); !errors.Is(err, http.ErrServerClosed) {
@@ -180,22 +178,6 @@ func (j *JoinServer) run(ctx context.Context) {
 	}
 }
 
-// allowed counts requests per address. In memory is right here: there is one
-// hub, and the page is only open for minutes at a time.
-func (j *JoinServer) allowed(ip string, now time.Time) bool {
-	if a, err := parseIP(ip); err == nil {
-		ip = a
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if now.After(j.reset) || len(j.limit) > 10000 {
-		clear(j.limit)
-		j.reset = now.Add(time.Minute)
-	}
-	j.limit[ip]++
-	return j.limit[ip] <= joinPerMinute
-}
-
 func (j *JoinServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	script := func(text string) http.HandlerFunc {
@@ -213,6 +195,7 @@ func (j *JoinServer) handler() http.Handler {
 			writeError(w, errCode)
 			return
 		}
+		keep(r)
 		if err := j.progs.serve(w, r); err != nil {
 			writeError(w, err)
 		}
@@ -235,10 +218,8 @@ func (j *JoinServer) handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		remote, _, _ := net.SplitHostPort(r.RemoteAddr)
-		if !j.allowed(remote, time.Now()) {
-			w.Header().Set("Retry-After", "60")
-			writeError(w, &Error{429, "too_many", "too many requests; wait a minute"})
+		if wait := j.limit.take(addressKey(r.RemoteAddr), time.Now()); wait > 0 {
+			writeError(w, tooMany(wait))
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
@@ -246,38 +227,22 @@ func (j *JoinServer) handler() http.Handler {
 	})
 }
 
-// limitListener caps open connections.
-type limitListener struct {
-	net.Listener
-	slots chan struct{}
-}
-
-func (l *limitListener) Accept() (net.Conn, error) {
-	l.slots <- struct{}{}
-	c, err := l.Listener.Accept()
+// addressKey gives the key to count a host:port by: IPv6 users own a whole /64.
+func addressKey(remote string) string {
+	host, _, err := net.SplitHostPort(remote)
 	if err != nil {
-		<-l.slots
-		return nil, err
+		return remote
 	}
-	return &limitConn{Conn: c, free: sync.OnceFunc(func() { <-l.slots })}, nil
-}
-
-type limitConn struct {
-	net.Conn
-	free func()
-}
-
-func (c *limitConn) Close() error { defer c.free(); return c.Conn.Close() }
-
-// parseIP gives the key to count an address by: IPv6 users own a whole /64.
-func parseIP(s string) (string, error) {
-	a, err := netip.ParseAddr(s)
+	a, err := netip.ParseAddr(host)
 	if err != nil {
-		return "", err
+		return host
 	}
 	if a = a.Unmap(); a.Is4() {
-		return a.String(), nil
+		return a.String()
 	}
 	p, err := a.WithZone("").Prefix(64)
-	return p.String(), err
+	if err != nil {
+		return host
+	}
+	return p.String()
 }

@@ -40,7 +40,7 @@ func main() {
 	case "leave":
 		err = leave()
 	case "update":
-		err = update()
+		err = update(args[1:])
 	case "write-unit":
 		err = writeUnit()
 	case "version", "--version":
@@ -138,7 +138,7 @@ func runService() error {
 	}
 	apiServer := newHTTPServer(api)
 	apiServer.RegisterOnShutdown(hub.machines.close) // ends the requests that wait
-	servers[apiServer] = l
+	servers[apiServer] = newLimitListener(l, apiConnections, apiPerAddress)
 	go joins.run(ctx)
 	// The tunnel stays up after this returns: connected devices keep working
 	// while the service is stopped or updated.

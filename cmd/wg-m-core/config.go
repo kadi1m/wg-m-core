@@ -25,14 +25,14 @@ type Config struct {
 	Socket  string
 	Port    int
 	MTU     int
+	Trusted []string // other interfaces that may use this machine's VPN address and, on the hub, reach the VPN
 
 	// Hub only.
 	Subnet     netip.Prefix // e.g. 10.99.0.0/24
 	Address    netip.Addr   // the hub's own address in Subnet
 	Endpoint   string       // host:port that devices dial
 	APIPort    int
-	Trusted    []string // other interfaces that may use the API and reach peers
-	MaxDevices int      // per product
+	MaxDevices int // per product
 
 	// Node only.
 	Join        *Join
@@ -83,6 +83,15 @@ func loadConfig() (*Config, error) {
 	if c.MTU, err = envInt("WGMCORE_MTU", 1420, 1280, 9000); err != nil {
 		return nil, err
 	}
+	for _, i := range strings.Split(env("WGMCORE_TRUSTED_INTERFACES", ""), ",") {
+		if i = strings.TrimSpace(i); i == "" {
+			continue
+		}
+		if !trustedRe.MatchString(i) {
+			return nil, fmt.Errorf("WGMCORE_TRUSTED_INTERFACES: %q is not an interface name", i)
+		}
+		c.Trusted = append(c.Trusted, i)
+	}
 	switch c.Role {
 	case roleHub:
 		return c, c.loadHub()
@@ -116,15 +125,6 @@ func (c *Config) loadHub() error {
 	}
 	if c.MaxDevices, err = envInt("WGMCORE_MAX_DEVICES_PER_PRODUCT", 50, 1, 65000); err != nil {
 		return err
-	}
-	for _, i := range strings.Split(env("WGMCORE_TRUSTED_INTERFACES", ""), ",") {
-		if i = strings.TrimSpace(i); i == "" {
-			continue
-		}
-		if !trustedRe.MatchString(i) {
-			return fmt.Errorf("WGMCORE_TRUSTED_INTERFACES: %q is not an interface name", i)
-		}
-		c.Trusted = append(c.Trusted, i)
 	}
 	return nil
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +43,14 @@ type server struct {
 	joins    *JoinServer
 	programs *Programs
 }
+
+// What one address may ask, and what one product may change.
+const (
+	askBurst    = 120
+	askEvery    = 50 * time.Millisecond
+	changeBurst = 60
+	changeEvery = time.Second
+)
 
 func (s *server) routes() []route {
 	return []route{
@@ -73,20 +84,41 @@ func (s *server) routes() []route {
 type statusWriter struct {
 	http.ResponseWriter
 	code int
+	held *bytes.Buffer // the answer, while it must not be sent yet
 }
 
 func (w *statusWriter) WriteHeader(code int) {
 	if w.code == 0 {
 		w.code = code
 	}
-	w.ResponseWriter.WriteHeader(code)
+	if w.held == nil {
+		w.ResponseWriter.WriteHeader(code)
+	}
 }
 
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.code == 0 {
 		w.code = http.StatusOK
 	}
+	if w.held != nil {
+		return w.held.Write(b)
+	}
 	return w.ResponseWriter.Write(b)
+}
+
+// release sends what was held.
+func (w *statusWriter) release() {
+	if w.held == nil {
+		return
+	}
+	b := w.held.Bytes()
+	w.held = nil
+	if w.code != 0 {
+		w.ResponseWriter.WriteHeader(w.code)
+	}
+	if len(b) > 0 {
+		_, _ = w.ResponseWriter.Write(b)
+	}
 }
 
 // Unwrap lets handlers change the deadline of the connection underneath.
@@ -98,6 +130,7 @@ var traceRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // inside the container can open.
 func (s *server) handler(local bool) (http.Handler, error) {
 	mux := http.NewServeMux()
+	asks, changes, turn := newLimiter(askBurst, askEvery), newLimiter(changeBurst, changeEvery), newTurns()
 	for _, rt := range s.routes() {
 		switch {
 		case rt.auth == authKey && rt.scope != "", rt.auth == authPublic, rt.auth == authAdmin, rt.auth == authDevice:
@@ -115,23 +148,85 @@ func (s *server) handler(local bool) (http.Handler, error) {
 			w.Header().Set("X-Trace-Id", trace)
 			r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 
-			who, err := s.authorize(rt, r, local)
-			who.Trace = trace
+			// The owner's commands on the hub itself have no limits, and
+			// neither has wg-m-core on a joined machine. It shares its address
+			// with every other program there.
+			who := Caller{Trace: trace}
+			var err error
+			signed := !local && s.fromMachine(r)
+			if signed {
+				keep(r)
+			}
+			if !local && !signed && rt.auth != authDevice {
+				if wait := asks.take(addressKey(r.RemoteAddr), start); wait > 0 {
+					err = tooMany(wait)
+				}
+			}
 			if err == nil {
+				who, err = s.authorize(rt, r, local)
+				who.Trace = trace
+			}
+			if err == nil && !local && rt.scope == scopeWrite {
+				err = s.inTurn(turn, changes, who, w, r, rt.handler)
+			} else if err == nil {
 				err = rt.handler(who, w, r)
+			}
+			if err != nil && rt.auth == authDevice {
+				if wait := asks.take(addressKey(r.RemoteAddr), start); wait > 0 {
+					err = tooMany(wait)
+				}
 			}
 			if err != nil {
 				writeError(w, err)
 			}
+			w.release()
 			took := time.Since(start)
 			s.metric.request(rt.pattern, w.code, took)
-			if rt.auth != authPublic && (rt.auth != authDevice || w.code != 200) {
+			// Not the ones that come in floods; the metrics count them all.
+			quiet := rt.auth == authPublic || w.code == 429 || rt.auth == authDevice && (w.code == 200 || w.code == 401)
+			if !quiet {
 				slog.Info("request", "route", rt.pattern, "status", w.code, "ms", took.Milliseconds(),
 					"actor", who.actor(), "remote", who.Remote, "trace_id", trace)
 			}
 		})
 	}
 	return mux, nil
+}
+
+// inTurn makes one change for a product. The request is read before its turn
+// and the answer is sent after it, so a slow caller keeps nobody waiting.
+func (s *server) inTurn(turn *turns, changes *limiter, who Caller, w *statusWriter, r *http.Request, change func(Caller, http.ResponseWriter, *http.Request) error) error {
+	if wait := changes.take(who.Product, time.Now()); wait > 0 {
+		return tooMany(wait)
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return invalid("the body cannot be read: %s", err)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	done, err := turn.take(r.Context(), who.Product)
+	if err != nil {
+		return err
+	}
+	defer done()
+	w.held = &bytes.Buffer{}
+	return change(who, w, r)
+}
+
+// fromMachine: the request is signed by wg-m-core on the machine it is from.
+// This is only about limits, so it does not matter that it can be repeated.
+func (s *server) fromMachine(r *http.Request) bool {
+	signature := r.Header.Get(signHeader)
+	if signature == "" || !strings.HasPrefix(r.URL.Path, "/v1/program") {
+		return false
+	}
+	remote, _, _ := net.SplitHostPort(r.RemoteAddr)
+	d, ok := s.hub.deviceAt(remote)
+	if !ok {
+		return false
+	}
+	key, err := s.hub.reportKey(d.ID)
+	return err == nil && signed(key, signedProgram, "", []byte(r.URL.Path), signature)
 }
 
 func (s *server) authorize(rt route, r *http.Request, local bool) (Caller, error) {
@@ -144,14 +239,14 @@ func (s *server) authorize(rt route, r *http.Request, local bool) (Caller, error
 	case authDevice:
 		d, ok := s.hub.deviceAt(remote)
 		if !ok {
-			return who, &Error{403, "forbidden", "this is for devices on the VPN"}
+			return who, &Error{Status: 403, Code: "forbidden", Message: "this is for devices on the VPN"}
 		}
 		return Caller{Product: d.Product, Device: d.ID, Remote: remote}, nil
 	case authPublic:
 		return who, nil
 	case authAdmin:
 		// Same answer as an unknown path: these do not exist over the network.
-		return who, &Error{404, "not_found", "not found"}
+		return who, &Error{Status: 404, Code: "not_found", Message: "not found"}
 	}
 	raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if ok {
@@ -162,10 +257,10 @@ func (s *server) authorize(rt route, r *http.Request, local bool) (Caller, error
 		}
 	}
 	if !ok {
-		return who, &Error{401, "unauthorized", "send a valid API key as: Authorization: Bearer " + keyPrefix + "..."}
+		return who, errKey
 	}
 	if !who.can(rt.scope) {
-		return who, &Error{403, "forbidden", "this key does not have the scope " + rt.scope}
+		return who, &Error{Status: 403, Code: "forbidden", Message: "this key does not have the scope " + rt.scope}
 	}
 	return who, nil
 }
@@ -185,18 +280,23 @@ func writeError(w http.ResponseWriter, err error) {
 	var e *Error
 	if !errors.As(err, &e) {
 		slog.Error("request failed", "error", err)
-		e = &Error{500, "internal", "internal error"}
+		e = &Error{Status: 500, Code: "internal", Message: "internal error"}
 	}
 	if e.Status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
+	}
+	if e.Retry > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(e.Retry.Seconds()))))
 	}
 	_ = writeJSON(w, e.Status, map[string]any{"error": map[string]string{"code": e.Code, "message": e.Message}})
 }
 
 // readJSON is strict, so a misspelled field is an error and not ignored.
 // An empty body is allowed and leaves v as it is.
-func readJSON(r *http.Request, v any) error {
-	dec := json.NewDecoder(r.Body)
+func readJSON(r *http.Request, v any) error { return decodeJSON(r.Body, v) }
+
+func decodeJSON(r io.Reader, v any) error {
+	dec := json.NewDecoder(r)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		if errors.Is(err, io.EOF) {
@@ -255,8 +355,8 @@ func (s *server) status(who Caller, w http.ResponseWriter, _ *http.Request) erro
 	if err := s.hub.ready(); err != nil {
 		st.Ready, st.Problem = false, err.Error()
 	}
-	if !s.hub.net.Forwarding() {
-		st.Warnings = append(st.Warnings, "IP forwarding is off on this machine: devices reach the hub but not each other (sysctl -w net.ipv4.ip_forward=1)")
+	if !s.hub.net.Forwarding(c.Iface) {
+		st.Warnings = append(st.Warnings, "IP forwarding is off for the VPN on this machine: devices reach the hub but not each other (sysctl -w net/ipv4/conf/"+c.Iface+"/forwarding=1)")
 	}
 	st.DeviceList, _ = s.hub.devices(who)
 	return writeJSON(w, 200, st)
@@ -326,7 +426,11 @@ func (s *server) rotateDevice(who Caller, w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) listRules(who Caller, w http.ResponseWriter, _ *http.Request) error {
-	return writeJSON(w, 200, map[string]any{"rules": s.hub.rules(who)})
+	rules, err := s.hub.rules(who)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, 200, map[string]any{"rules": rules})
 }
 
 func (s *server) changeRule(who Caller, w http.ResponseWriter, r *http.Request) error {
@@ -341,16 +445,40 @@ func (s *server) changeRule(who Caller, w http.ResponseWriter, r *http.Request) 
 	return writeJSON(w, 200, out)
 }
 
+var errNotSigned = &Error{Status: 401, Code: "not_signed", Message: "a report must be signed by wg-m-core on that machine; if it is an older version, run there: sudo wg-m-core update"}
+
 func (s *server) self(who Caller, w http.ResponseWriter, r *http.Request) error {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return invalid("the body cannot be read: %s", err)
+	}
+	key, err := s.hub.reportKey(who.Device)
+	if err != nil {
+		return err
+	}
+	used, next, ok := s.hub.machines.check(who.Device, key, body, r.Header.Get(signHeader))
+	w.Header().Set(onceHeader, next)
+	if !ok {
+		return errNotSigned
+	}
+	keep(r)
 	var in Report
-	if err := readJSON(r, &in); err != nil {
+	if err := decodeJSON(bytes.NewReader(body), &in); err != nil {
 		return err
 	}
 	out, err := s.hub.machines.receive(r, who.Device, in)
 	if err != nil {
 		return err
 	}
-	return writeJSON(w, 200, out)
+	answer, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(signHeader, sign(key, signedAnswer, used, answer))
+	w.WriteHeader(200)
+	_, _ = w.Write(answer)
+	return nil
 }
 
 func (s *server) listPorts(_ Caller, w http.ResponseWriter, _ *http.Request) error {
@@ -450,6 +578,7 @@ func newHTTPServer(h http.Handler) *http.Server {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       time.Minute,
 		MaxHeaderBytes:    16 << 10,
+		ConnContext:       withConn,
 	}
 }
 

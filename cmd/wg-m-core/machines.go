@@ -6,11 +6,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // Machines report to the hub over the VPN: their version, their open ports and
-// whether they let the hub change those. The hub knows who is talking by the
-// address, which WireGuard guarantees.
+// whether they let the hub change those. The hub knows which machine is talking
+// by the address, which WireGuard guarantees, and that it is wg-m-core there
+// and not some other program by the signature, see reports.go.
 //
 // A machine that trusts the hub keeps one request waiting there, so a change
 // reaches it at once. The hub can only ask: the machine checks again itself
@@ -47,6 +50,11 @@ const (
 )
 
 type machine struct {
+	key    []byte    // shared with the machine, for this public key of it
+	public string    //
+	once   string    // what the next report has to sign
+	signs  bool      // it has sent a good signature
+	old    time.Time // last report without one, from version 0.1.0
 	report Report
 	at     time.Time
 	orders []Order
@@ -79,6 +87,48 @@ func printable(s string) string {
 	return s[:min(len(s), 200)]
 }
 
+// get returns what is kept about a machine. The caller holds the lock.
+func (m *Machines) get(id string) *machine {
+	mc := m.byID[id]
+	if mc == nil {
+		mc = &machine{once: newID(""), done: map[string]chan OrderResult{}}
+		m.byID[id] = mc
+	}
+	return mc
+}
+
+// key returns the secret for a machine, worked out once for each public key.
+func (m *Machines) key(id, public string, private wgtypes.Key) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mc := m.get(id)
+	if mc.public != public {
+		key, err := reportKey(private, public)
+		if err != nil {
+			return nil, err
+		}
+		mc.key, mc.public, mc.signs = key, public, false
+	}
+	return mc.key, nil
+}
+
+// check tells whether a report comes from wg-m-core on that machine. It
+// returns the one-time text it signed and the one for the next report. A bad
+// report uses nothing up, so it cannot get in the way of a good one.
+func (m *Machines) check(id string, key, body []byte, signature string) (used, next string, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mc := m.get(id)
+	if signature == "" && !mc.signs {
+		mc.old = time.Now()
+	}
+	if !signed(key, signedReport, mc.once, body, signature) {
+		return "", mc.once, false
+	}
+	used, mc.once, mc.signs = mc.once, newID(""), true
+	return used, mc.once, true
+}
+
 // receive takes a report and returns the orders for that machine, waiting a
 // while for one when the machine trusts the hub.
 func (m *Machines) receive(r *http.Request, id string, in Report) (Orders, error) {
@@ -91,11 +141,7 @@ func (m *Machines) receive(r *http.Request, id string, in Report) (Orders, error
 		in.Version = "?"
 	}
 	m.mu.Lock()
-	mc := m.byID[id]
-	if mc == nil {
-		mc = &machine{done: map[string]chan OrderResult{}}
-		m.byID[id] = mc
-	}
+	mc := m.get(id)
 	for _, res := range in.Done {
 		for i, o := range mc.orders {
 			if o.ID == res.ID {
@@ -135,14 +181,24 @@ func (m *Machines) receive(r *http.Request, id string, in Report) (Orders, error
 
 // report returns what a machine last said, or nil when that is too long ago.
 func (m *Machines) report(id string) *Report {
+	r, _ := m.last(id)
+	return r
+}
+
+// last also tells whether the machine only sends reports without a signature,
+// so it has to be updated.
+func (m *Machines) last(id string) (r *Report, outdated bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	mc := m.byID[id]
-	if mc == nil || time.Since(mc.at) > reportFresh {
-		return nil
+	if mc == nil {
+		return nil, false
 	}
-	r := mc.report
-	return &r
+	if time.Since(mc.at) > reportFresh {
+		return nil, time.Since(mc.old) < reportFresh
+	}
+	out := mc.report
+	return &out, false
 }
 
 func (m *Machines) forget(id string) {
@@ -158,12 +214,15 @@ func (m *Machines) order(id, name string, change PortChange) ([]string, error) {
 	} else if len(ports) == 0 {
 		return nil, invalid("say which ports, such as 5432 or 53/udp, or all")
 	}
-	r := m.report(id)
+	r, outdated := m.last(id)
+	if outdated {
+		return nil, &Error{Status: 409, Code: "outdated", Message: name + " runs an older version; on " + name + ", run: sudo wg-m-core update"}
+	}
 	if r == nil {
-		return nil, &Error{409, "no_contact", name + " has not been in contact lately; is it connected, and does it run this version of wg-m-core?"}
+		return nil, &Error{Status: 409, Code: "no_contact", Message: name + " has not been in contact lately; is it connected, and does it run this version of wg-m-core?"}
 	}
 	if !r.Trust {
-		return nil, &Error{409, "not_trusted", name + " does not let the hub open its ports; on " + name + ", run: sudo wg-m-core trust-master on"}
+		return nil, &Error{Status: 409, Code: "not_trusted", Message: name + " does not let the hub open its ports; on " + name + ", run: sudo wg-m-core trust-master on"}
 	}
 	o := Order{ID: newID("o_"), Change: change}
 	done := make(chan OrderResult, 1)
@@ -184,7 +243,7 @@ func (m *Machines) order(id, name string, change PortChange) ([]string, error) {
 	select {
 	case res := <-done:
 		if res.Error != "" {
-			return nil, &Error{409, "refused", name + " says: " + res.Error}
+			return nil, &Error{Status: 409, Code: "refused", Message: name + " says: " + res.Error}
 		}
 		if r := m.report(id); r != nil {
 			return r.Open, nil
@@ -200,6 +259,6 @@ func (m *Machines) order(id, name string, change PortChange) ([]string, error) {
 				break
 			}
 		}
-		return nil, &Error{504, "no_answer", name + " did not answer in time; look at its ports in: wg-m-core device list"}
+		return nil, &Error{Status: 504, Code: "no_answer", Message: name + " did not answer in time; look at its ports in: wg-m-core device list"}
 	}
 }

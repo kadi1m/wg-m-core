@@ -18,7 +18,7 @@ sudo sh -c 'cd /opt/wg-m-core && sed -i "/^{{SETTING}}=/d" .env && echo "{{SETTI
 | `WGMCORE_ADDRESS` | `10.99.0.1` | the hub's own address, also fixed | `WGMCORE_ADDRESS=10.50.0.1` |
 | `WGMCORE_PORT` | `51821` | UDP for the VPN, TCP for joining | `WGMCORE_PORT=51900` |
 | `WGMCORE_API_PORT` | `8090` | | `WGMCORE_API_PORT=9000` |
-| `WGMCORE_TRUSTED_INTERFACES` | none | lets containers on the hub's machine use the API and the VPN, such as `docker0,br-*` | `WGMCORE_TRUSTED_INTERFACES=docker0,br-*` |
+| `WGMCORE_TRUSTED_INTERFACES` | none | gives every container on these Docker networks what your own PC has: the API and every machine, on the ports open there | `WGMCORE_TRUSTED_INTERFACES=docker0,br-*` |
 | `WGMCORE_MAX_DEVICES_PER_PRODUCT` | `50` | | `WGMCORE_MAX_DEVICES_PER_PRODUCT=200` |
 
 ## A node in Docker
@@ -29,5 +29,6 @@ sudo sh -c 'cd /opt/wg-m-core && sed -i "/^{{SETTING}}=/d" .env && echo "{{SETTI
 | `WGMCORE_JOIN_FILE` | or a file that holds it | `WGMCORE_JOIN_FILE=/run/secrets/wg_join` |
 | `WGMCORE_OPEN` | ports that are always open | `WGMCORE_OPEN=80,53/udp` |
 | `WGMCORE_TRUST_MASTER` | lets the hub open and close ports | `WGMCORE_TRUST_MASTER=on` |
+| `WGMCORE_TRUSTED_INTERFACES` | lets containers on these Docker networks use the machine's own address on the VPN | `WGMCORE_TRUSTED_INTERFACES=docker0,br-*` |
 
 Machines that joined with an invite need no settings: use the [commands](../access/) there.

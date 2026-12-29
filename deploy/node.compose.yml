@@ -17,5 +17,6 @@ services:
       WGMCORE_JOIN: ${WGMCORE_JOIN:?make one on the hub with wg-m-core device add NAME --kind node}
       WGMCORE_OPEN: ${WGMCORE_OPEN:-} # ports open to the VPN, such as 22,5432; or docker exec wg-m-core wg-m-core open 22
       WGMCORE_TRUST_MASTER: ${WGMCORE_TRUST_MASTER:-off} # on: the hub may open and close ports here
+      WGMCORE_TRUSTED_INTERFACES: ${WGMCORE_TRUSTED_INTERFACES:-} # containers here that may use this machine's VPN address, such as docker0,br-*
     restart: unless-stopped
     logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
