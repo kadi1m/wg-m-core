@@ -1,0 +1,7 @@
+data/
+.env
+/wg-m-core
+/wg-m-core.exe
+*.tar.gz
+*.new
+*.new.list

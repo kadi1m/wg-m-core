@@ -1,0 +1,25 @@
+# One app on the VPN, without putting its machine there. The app shares the
+# sidecar's network, so it is reached at the sidecar's VPN address and needs no
+# published ports. Copy the wg-m-core service into the app's own compose file.
+services:
+  wg-m-core:
+    image: ${WGMCORE_IMAGE:-ghcr.io/kadi1m/wg-m-core:latest}
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/run, /data]
+    environment:
+      WGMCORE_ROLE: node
+      WGMCORE_JOIN: ${WGMCORE_JOIN:?make one on the hub with wg-m-core device add NAME --kind node}
+      WGMCORE_OPEN: "80" # the app's port
+    restart: unless-stopped
+
+  app: # replace with your app
+    image: nginx:alpine
+    network_mode: "service:wg-m-core"
+    depends_on:
+      wg-m-core:
+        condition: service_started # the app may start before the hub answers
+        restart: true # follow the sidecar when it is recreated
+    restart: unless-stopped

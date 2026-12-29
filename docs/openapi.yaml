@@ -1,0 +1,440 @@
+openapi: 3.0.3
+info:
+  title: wg-m-core API
+  version: "1"
+  description: |
+    Manage the devices of a wg-m-core network from your own apps. The API is
+    reachable only over the VPN, at the hub's address.
+
+    Every product has its own API key, and sees and changes only its own devices.
+  license:
+    name: MIT
+    url: https://github.com/kadi1m/wg-m-core/blob/main/LICENSE
+servers:
+  - url: http://10.99.0.1:8090
+    description: The hub, over the VPN (default address)
+security:
+  - apiKey: []
+tags:
+  - name: devices
+    x-page-title: Devices
+    description: Laptops, phones and servers on the network.
+  - name: rules
+    x-page-title: Rules
+    description: Who may talk to whom.
+  - name: health
+    x-page-title: Health and metrics
+    description: For monitoring.
+
+paths:
+  /v1/devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      summary: List devices
+      description: Your product's devices, with what the hub knows about them now. Needs the scope `device:read`.
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: The devices, sorted by address.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items: { $ref: "#/components/schemas/DeviceStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [devices]
+      operationId: addDevice
+      summary: Add a device
+      description: |
+        Makes a device and returns its WireGuard config. The config holds a
+        private key that the hub does not keep, so **this is the only time you
+        can get it**. Needs the scope `device:write`.
+
+        Names are unique within your product. If a request may have arrived
+        twice, the second one answers 409 and does not make another device.
+      x-hideTryItPanel: true
+      parameters:
+        - name: qr
+          in: query
+          description: Set to `1` to also get the config as a QR code for the WireGuard phone app.
+          schema: { type: string, enum: ["1"] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewDevice" }
+            example: { name: web, kind: node }
+      responses:
+        "201":
+          description: The new device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Created" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: "The name or key is in use, your product is at its device limit, or the network is full. The code says which: `name_in_use`, `key_in_use`, `limit_reached` or `network_full`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/devices/{id}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    get:
+      tags: [devices]
+      operationId: getDevice
+      summary: Get one device
+      description: Needs the scope `device:read`.
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: The device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [devices]
+      operationId: deleteDevice
+      summary: Remove a device
+      description: Cuts the device off at once and drops the rules about it. Needs the scope `device:write`.
+      x-hideTryItPanel: true
+      responses:
+        "204":
+          description: It is gone.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/devices/{id}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/DeviceID"
+    post:
+      tags: [devices]
+      operationId: rotateDevice
+      summary: Give a device a new key
+      description: |
+        The old config stops working at once. The device keeps its name, address
+        and rules. As with adding a device, the new config is shown only once.
+        Needs the scope `device:write`.
+      x-hideTryItPanel: true
+      parameters:
+        - name: qr
+          in: query
+          description: Set to `1` to also get the config as a QR code.
+          schema: { type: string, enum: ["1"] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                public_key: { $ref: "#/components/schemas/OwnKey" }
+      responses:
+        "200":
+          description: The device with its new config.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Created" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The public key is already in use (`key_in_use`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/rules:
+    get:
+      tags: [rules]
+      operationId: listRules
+      summary: List rules
+      description: The rules where both sides are yours. Needs the scope `device:read`.
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: The rules.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rules]
+                properties:
+                  rules:
+                    type: array
+                    items: { $ref: "#/components/schemas/Rule" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [rules]
+      operationId: changeRule
+      summary: Allow or deny
+      description: |
+        Lets one device start connections to another, or takes that back. The
+        other device still decides which of its ports are open, so an allow on
+        its own does not open anything.
+
+        Both sides must be your own. Allowing twice is fine. Needs the scope
+        `device:write`.
+      x-hideTryItPanel: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RuleChange" }
+            example: { action: allow, from: web, to: db }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RuleResult" }
+        "400": { $ref: "#/components/responses/Invalid" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404":
+          description: One of the devices, or the rule to take back, does not exist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: There are too many rules (`limit_reached`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /healthz:
+    get:
+      tags: [health]
+      operationId: healthz
+      summary: Is the service running?
+      security: []
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: Yes.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { status: ok }
+
+  /readyz:
+    get:
+      tags: [health]
+      operationId: readyz
+      summary: Is the network in order?
+      security: []
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: The tunnel, the devices and the firewall are as they should be.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { status: ready }
+        "503":
+          description: Something is not. The hub retries every 15 seconds; `wg-m-core status` on the hub says what is wrong.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+              example: { status: not ready }
+
+  /metrics:
+    get:
+      tags: [health]
+      operationId: metrics
+      summary: Metrics
+      description: Counters for the whole hub in the Prometheus text format, without device names. Needs the scope `metrics:read`.
+      x-hideTryItPanel: true
+      responses:
+        "200":
+          description: The metrics.
+          content:
+            text/plain:
+              schema: { type: string }
+              example: |
+                wgmcore_devices{kind="node"} 4
+                wgmcore_devices_connected{kind="node"} 3
+                wgmcore_ready 1
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: "`Authorization: Bearer wgk_live_...`. Keys are made on the hub with `wg-m-core key add`."
+
+  parameters:
+    DeviceID:
+      name: id
+      in: path
+      required: true
+      description: The device's `id`, not its name.
+      schema: { type: string, example: d_4f1c2a9b7e3d5806 }
+
+  responses:
+    Invalid:
+      description: Something in the request is wrong; the message says what. Unknown fields are refused too.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: The key is missing, wrong, expired or revoked.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: The key does not have the scope for this, or only the hub's owner may do it.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Your product has no such device. Another product's device gives the same answer.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unavailable:
+      description: |
+        The hub could not make the change. With the code `unavailable`, nothing
+        was changed. With `pending`, it is saved and the hub keeps trying to
+        put it in place.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Name:
+      type: string
+      pattern: "^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$"
+      description: 1 to 40 lower-case letters, digits or dashes. `all` and `hub` are taken.
+      example: web
+    Kind:
+      type: string
+      enum: [device, node]
+      default: device
+      description: "`device` is a person's laptop or phone, `node` is a server. Rules for `all` only ever lead to nodes."
+    OwnKey:
+      type: string
+      description: A WireGuard public key, for a device that made its own. The config then comes without a private key.
+      example: hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=
+    NewDevice:
+      type: object
+      required: [name]
+      properties:
+        name: { $ref: "#/components/schemas/Name" }
+        kind: { $ref: "#/components/schemas/Kind" }
+        public_key: { $ref: "#/components/schemas/OwnKey" }
+        address:
+          type: string
+          description: Only for the hub's owner; a key that sends it gets a 403.
+        product:
+          type: string
+          description: Only for the hub's owner; a key that sends it gets a 403.
+    Device:
+      type: object
+      required: [id, product, name, kind, address, public_key, created_at]
+      properties:
+        id: { type: string, example: d_4f1c2a9b7e3d5806 }
+        product: { type: string, example: myapp }
+        name: { $ref: "#/components/schemas/Name" }
+        kind: { $ref: "#/components/schemas/Kind" }
+        address: { type: string, format: ipv4, example: 10.99.0.11 }
+        public_key: { type: string }
+        created_at: { type: string, format: date-time }
+    DeviceStatus:
+      allOf:
+        - $ref: "#/components/schemas/Device"
+        - type: object
+          required: [connected, last_handshake, rx_bytes, tx_bytes, report]
+          properties:
+            connected:
+              type: boolean
+              description: Heard from in the last three minutes.
+            last_handshake: { type: string, format: date-time, nullable: true }
+            endpoint: { type: string, description: The public address it connects from., example: "198.51.100.7:40312" }
+            rx_bytes: { type: integer, format: int64, description: Received by the hub since the tunnel started. }
+            tx_bytes: { type: integer, format: int64, description: Sent by the hub since the tunnel started. }
+            report:
+              type: object
+              nullable: true
+              description: What the machine says about itself. `null` for phones, laptops, Windows, and machines that have been silent for a while.
+              allOf:
+                - $ref: "#/components/schemas/Report"
+    Report:
+      type: object
+      required: [version, open, trust_master]
+      properties:
+        version: { type: string, example: v0.1.0 }
+        open:
+          type: array
+          description: Ports it has open to the VPN. Plain numbers are TCP; `all` is every port.
+          items: { type: string }
+          example: ["22", "53/udp"]
+        trust_master: { type: boolean, description: Whether the hub's owner may open and close its ports. }
+    Created:
+      type: object
+      required: [device, config]
+      properties:
+        device: { $ref: "#/components/schemas/Device" }
+        config: { type: string, description: "A complete WireGuard config. A secret, unless you sent a `public_key`." }
+        join: { type: string, description: "For a `node`: the value of `WGMCORE_JOIN` for the wg-m-core container. A secret." }
+        qr_png: { type: string, format: byte, description: "The config as a QR code, a PNG in base64. Only with `?qr=1`." }
+    Rule:
+      type: object
+      required: [from, to]
+      description: "Names are written `PRODUCT/NAME`, and `PRODUCT/all` for every machine of a product."
+      properties:
+        from: { type: string, example: myapp/web }
+        to: { type: string, example: myapp/db }
+    RuleChange:
+      type: object
+      required: [action, from, to]
+      properties:
+        action: { type: string, enum: [allow, deny] }
+        from: { type: string, description: "A device's name or `id`, or `all` for every device of your product.", example: web }
+        to: { type: string, description: "A device's name or `id`, or `all` for every node of your product.", example: db }
+    RuleResult:
+      type: object
+      required: [rule]
+      properties:
+        rule: { $ref: "#/components/schemas/Rule" }
+        still_allowed_by:
+          type: array
+          description: After a deny, the wider rules that still let the same traffic through.
+          items: { $ref: "#/components/schemas/Rule" }
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, description: Does not change; use this in code., example: name_in_use }
+            message: { type: string, description: For people; may change., example: there is already a device with that name }

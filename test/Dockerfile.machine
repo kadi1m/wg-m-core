@@ -1,0 +1,7 @@
+# A normal Ubuntu server with systemd, as a new machine to join.
+FROM ubuntu:24.04
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    systemd systemd-sysv dbus curl ca-certificates iproute2 iputils-ping netcat-openbsd ufw sudo nftables && rm -rf /var/lib/apt/lists/*
+RUN systemctl mask systemd-resolved systemd-networkd systemd-udevd systemd-logind getty.target console-getty.service
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

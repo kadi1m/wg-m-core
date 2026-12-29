@@ -1,0 +1,21 @@
+# A whole machine on the VPN. Put the WGMCORE_JOIN line from the hub in .env.
+#   docker compose -f node.compose.yml up -d
+name: wg-m-core-node
+services:
+  wg-m-core:
+    image: ${WGMCORE_IMAGE:-ghcr.io/kadi1m/wg-m-core:latest}
+    container_name: wg-m-core
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/run]
+    volumes: ["./data:/data"]
+    environment:
+      WGMCORE_ROLE: node
+      WGMCORE_JOIN: ${WGMCORE_JOIN:?make one on the hub with wg-m-core device add NAME --kind node}
+      WGMCORE_OPEN: ${WGMCORE_OPEN:-} # ports open to the VPN, such as 22,5432; or docker exec wg-m-core wg-m-core open 22
+      WGMCORE_TRUST_MASTER: ${WGMCORE_TRUST_MASTER:-off} # on: the hub may open and close ports here
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }

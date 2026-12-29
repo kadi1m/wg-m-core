@@ -1,0 +1,8 @@
+*
+!*.go
+!go.mod
+!go.sum
+!LICENSE
+!THIRD_PARTY_LICENSES.txt
+!scripts
+!deploy/*.compose.yml

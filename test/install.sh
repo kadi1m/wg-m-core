@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The install script and hub.compose.yml on a machine with its own Docker.
+PART=install; . "$(dirname "$0")/lib.sh"
+docker run -d --privileged --name "$P-vps" --network "$P-net" -e DOCKER_TLS_CERTDIR= docker:29-dind --host=unix:///var/run/docker.sock >/dev/null
+vps() { in_ vps "$@"; }
+within 40 "the machine's Docker is up" vps docker info
+docker save wg-m-core:e2e nginx:alpine | vps docker load -q >/dev/null
+vps docker tag wg-m-core:e2e wg-m-core:latest
+vps mkdir -p /opt/wg-m-core/data
+docker cp deploy/install-hub.sh "$P-vps:/opt/wg-m-core/" >/dev/null 2>&1
+vps sh -c 'docker save wg-m-core:latest | gzip > /opt/wg-m-core/wg-m-core.tar.gz'
+
+HUBKEY=$(docker run --rm wg-m-core-e2e-client wg genkey); PCKEY=$(docker run --rm wg-m-core-e2e-client wg genkey)
+pub() { echo "$1" | docker run --rm -i wg-m-core-e2e-client wg pubkey; }
+echo "$HUBKEY" | vps sh -c 'cat > /opt/wg-m-core/data/hub.key'
+no "refuses without an address" vps sh /opt/wg-m-core/install-hub.sh
+yes "installs from two files" vps sh /opt/wg-m-core/install-hub.sh "$P-vps"
+vps docker exec wg-m-core wg-m-core status | grep -q "$(pub "$HUBKEY")" && ok "keeps a key that was put there" || bad "keeps a key that was put there"
+yes "adds the PC with its own key" vps docker exec wg-m-core wg-m-core device add windows-pc --address 10.99.0.10 --public-key "$(pub "$PCKEY")"
+printf '[Interface]\nPrivateKey = %s\nAddress = 10.99.0.10/32\n[Peer]\nPublicKey = %s\nEndpoint = %s:51821\nAllowedIPs = 10.99.0.0/24\nPersistentKeepalive = 25\n' "$PCKEY" "$(pub "$HUBKEY")" "$P-vps" | device pc
+within 20 "the PC connects" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+
+vps docker run -d -p 10.99.0.1:5432:80 nginx:alpine >/dev/null
+node one "$(vps docker exec wg-m-core wg-m-core device add one --kind node 2>/dev/null | join_of)"
+node two "$(vps docker exec wg-m-core wg-m-core device add two --kind node 2>/dev/null | join_of)"
+vps sh -c 'wg-m-core open 5432 && wg-m-core allow one hub' >/dev/null
+within 20 "a port published by Docker works once allowed" reach one 10.99.0.1 5432
+within 20 "the other node is connected" in_ two wg-m-core health
+no "and is closed without" reach two 10.99.0.1 5432
+yes "the PC reaches it" reach pc 10.99.0.1 5432
+
+vps wg-m-core invite | grep -q "https://$P-vps:51821/" && ok "wg-m-core works on the machine itself" || bad "wg-m-core works on the machine itself"
+yes "and its join page is reachable" in_ pc curl -sk -m 3 -o /dev/null "https://$P-vps:51821/"
+printf 'FROM wg-m-core:latest\nLABEL newer=1\n' | vps docker build -q -t wg-m-core:latest - >/dev/null
+vps sh -c 'docker save wg-m-core:latest | gzip > /opt/wg-m-core/wg-m-core.tar.gz'
+yes "installing again updates it" vps sh /opt/wg-m-core/install-hub.sh
+[ "$(vps docker inspect -f '{{.Image}}' wg-m-core)" = "$(vps docker image inspect -f '{{.Id}}' wg-m-core:latest)" ] && ok "to the new image" || bad "to the new image"
+yes "and the PC stays connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+# The published way: piped into sh, with the image coming from a registry.
+vps docker tag wg-m-core:latest ghcr.io/kadi1m/wg-m-core:0.0.1
+vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exit 0\nexec /usr/local/bin/docker \"\$@\"\n" > /tmp/docker; chmod +x /tmp/docker' # nothing is published yet
+yes "the piped installer moves to a published version" vps sh -c "export PATH=/tmp:\$PATH; cat /opt/wg-m-core/install-hub.sh | sh -s -- $P-vps v0.0.1"
+vps grep -qx 'WGMCORE_IMAGE=ghcr.io/kadi1m/wg-m-core:0.0.1' /opt/wg-m-core/.env && ok "and remembers it" || bad "and remembers it"
+yes "with the PC still connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+yes "compose down leaves the PC connected" sh -c "docker exec -w /opt/wg-m-core $P-vps docker compose -f hub.compose.yml down && docker exec $P-pc ping -c1 -W2 10.99.0.1"
+yes "the documented removal works" vps sh -c 'cd /opt/wg-m-core && docker compose -f hub.compose.yml run --rm wg-m-core down && ! ip link show wg-m-core'
+finish

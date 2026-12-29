@@ -1,0 +1,25 @@
+# The hub: runs on the one machine every device can reach. install-hub.sh writes
+# this file anew on every update, so put settings in .env next to it.
+name: wg-m-core
+services:
+  wg-m-core:
+    image: ${WGMCORE_IMAGE:-ghcr.io/kadi1m/wg-m-core:latest}
+    container_name: wg-m-core
+    network_mode: host # the machine itself is on the VPN, at WGMCORE_ADDRESS
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/run]
+    volumes: ["./data:/data"]
+    environment:
+      WGMCORE_ROLE: hub
+      WGMCORE_ENDPOINT: ${WGMCORE_ENDPOINT:?set it in .env to the public IP or name of this machine}
+      WGMCORE_SUBNET: ${WGMCORE_SUBNET:-10.99.0.0/24}
+      WGMCORE_ADDRESS: ${WGMCORE_ADDRESS:-10.99.0.1}
+      WGMCORE_PORT: ${WGMCORE_PORT:-51821}
+      WGMCORE_API_PORT: ${WGMCORE_API_PORT:-8090}
+      WGMCORE_TRUSTED_INTERFACES: ${WGMCORE_TRUSTED_INTERFACES:-}
+      WGMCORE_MAX_DEVICES_PER_PRODUCT: ${WGMCORE_MAX_DEVICES_PER_PRODUCT:-50}
+    restart: unless-stopped
+    logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
