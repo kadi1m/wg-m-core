@@ -2,6 +2,10 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a new middle number may need changes on your side; they are listed here.
 
+## [0.1.3] - 2026-12-30
+
+- `sudo wg-m-core update` works on the hub too, and gets the newest version from GitHub. To get this command, run the installer once more.
+
 ## [0.1.2] - 2026-12-30
 
 - The installer and the Linux line for joining draw their steps on a terminal. In a log or a pipe they stay plain lines, and `NO_COLOR` turns the colours off.

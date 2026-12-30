@@ -56,10 +56,31 @@ vps sh -c 'cat /tmp/hub.key > /opt/wg-m-core/data/hub.key && docker restart -t 2
 within 20 "and works again with its own key" vps wg-m-core health
 # The published way: piped into sh, with the image coming from a registry.
 vps docker tag wg-m-core:latest ghcr.io/kadi1m/wg-m-core:0.0.1
-vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exit 0\nexec /usr/local/bin/docker \"\$@\"\n" > /tmp/docker; chmod +x /tmp/docker' # nothing is published yet
+vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exit 0\n[ \"\$RUNS\$4\" = v0.0.2version ] && echo wg-m-core v0.0.2 && exit 0\nexec /usr/local/bin/docker \"\$@\"\n" > /tmp/docker; chmod +x /tmp/docker' # nothing is published yet
 yes "the piped installer moves to a published version" vps sh -c "export PATH=/tmp:\$PATH; cat /opt/wg-m-core/install-hub.sh | sh -s -- $P-vps v0.0.1"
 vps grep -qx 'WGMCORE_IMAGE=ghcr.io/kadi1m/wg-m-core:0.0.1' /opt/wg-m-core/.env && ok "and remembers it" || bad "and remembers it"
 yes "with the PC still connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+# `wg-m-core update` on the hub, with GitHub played by a script.
+vps docker tag wg-m-core:latest ghcr.io/kadi1m/wg-m-core:0.0.2
+vps sh -c 'cat > /tmp/curl; chmod +x /tmp/curl' <<'END'
+#!/bin/sh
+[ -z "$OFFLINE" ] || exit 6
+for a; do last=$a; done
+case "$last" in
+  */releases/latest) printf '%s' "https://github.com/kadi1m/wg-m-core/releases/tag/${LATEST:-v0.0.2}" ;;
+  */install-hub.sh) while [ "$1" != -o ]; do shift; done; cp /opt/wg-m-core/install-hub.sh "$2" ;;
+  *) exit 22 ;;
+esac
+END
+KEY=$(vps wg-m-core status | grep 'public key'); update() { vps env PATH="/tmp:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" "$@" 2>&1; }
+OUT=$(update wg-m-core update); vps grep -qx 'WGMCORE_IMAGE=ghcr.io/kadi1m/wg-m-core:0.0.2' /opt/wg-m-core/.env && grep -q 'hub, ready' <<<"$OUT" && ok "the hub updates itself with one command" || bad "the hub updates itself with one command: $OUT"
+[ "$(vps wg-m-core status | grep 'public key')" = "$KEY" ] && ok "and keeps its key" || bad "and keeps its key"
+yes "with the PC still connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+update wg-m-core update v0.0.1 >/dev/null; vps grep -qx 'WGMCORE_IMAGE=ghcr.io/kadi1m/wg-m-core:0.0.1' /opt/wg-m-core/.env && ok "or to a certain version" || bad "or to a certain version"
+grep -q 'already up to date: v0.0.2' <<<"$(update RUNS=v0.0.2 wg-m-core update)" && ok "and does nothing when it has the newest" || bad "and does nothing when it has the newest"
+OUT=$(update OFFLINE=1 wg-m-core update) && bad "says so without internet" || { grep -q 'cannot reach GitHub' <<<"$OUT" && ok "says so without internet" || bad "says so without internet: $OUT"; }
+no "refuses what is not a version" update wg-m-core update --older
+[ -z "$(vps sh -c 'ls -d /tmp/tmp.* 2>/dev/null')" ] && ok "and leaves nothing in /tmp" || bad "and leaves nothing in /tmp"
 # The command from the docs, as it is written there.
 vps sh -c 'printf "#!/bin/sh\nexec \"\$@\"\n" > /usr/local/bin/sudo; chmod +x /usr/local/bin/sudo'
 yes "the documented way to change a setting" vps sh -c "$(doc settings 'sed -i' SETTING=WGMCORE_API_PORT VALUE=9000)"

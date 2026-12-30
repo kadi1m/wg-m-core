@@ -37,6 +37,7 @@ const usage = `usage, on the hub:
   wg-m-core key list
   wg-m-core key add PRODUCT NAME [--scopes device:read,device:write] [--days N]
   wg-m-core key revoke ID
+  wg-m-core update [VERSION]             get the newest version from GitHub
   wg-m-core down                         remove the tunnel (stop the service first)
 
 on a machine that joined with an invite:

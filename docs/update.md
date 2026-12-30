@@ -5,7 +5,15 @@ description: Update the hub first, then each machine.
 
 ## The hub
 
-Run the installer again, without the address. Settings, devices and connections stay.
+```sh title="On the hub"
+sudo wg-m-core update
+```
+
+It gets the newest version from GitHub. Settings, devices and connections stay.
+
+### From 0.1.2 or older
+
+Those do not have this command yet. Run the installer once more, and from then on it works:
 
 ```sh title="On the hub"
 curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-hub.sh | sudo sh
@@ -14,7 +22,7 @@ curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-
 ### A certain version
 
 ```sh title="On the hub"
-curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-hub.sh | sudo sh -s -- {{SERVER}} {{VERSION}}
+sudo wg-m-core update {{VERSION}}
 ```
 
 ## Each machine

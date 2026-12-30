@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs the wg-m-core hub on this machine, or updates it.
-#   install-hub.sh                              asks for what it needs; run again to update
+#   install-hub.sh                              asks for what it needs
 #   install-hub.sh PUBLIC-IP-OR-NAME [VERSION]  asks nothing
+# Afterwards, `sudo wg-m-core update` gets the newest version.
 # Everything lives in /opt/wg-m-core, or next to this file when it was copied
 # there together with an image in wg-m-core.tar.gz.
 main() {
@@ -110,7 +111,7 @@ main() {
   docker compose version >/dev/null 2>&1 || die "the Docker compose plugin is not installed here"
   engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null) || die "Docker is not running; start it with: systemctl start docker"
 
-  dir=/opt/wg-m-core
+  dir=${WGMCORE_DIR:-/opt/wg-m-core}
   local=
   if [ -f "$0" ] && [ -f "$(dirname "$0")/wg-m-core.tar.gz" ]; then
     dir=$(dirname "$0")
@@ -262,11 +263,54 @@ main() {
   # So that `wg-m-core invite` and the rest work here without docker exec.
   cmd=/usr/local/bin/wg-m-core
   if [ ! -e "$cmd" ] || [ "$(head -c 2 "$cmd")" = '#!' ]; then
-    printf '#!/bin/sh\nexec docker exec -i wg-m-core wg-m-core "$@"\n' > "$cmd"
-    chmod 755 "$cmd"
+    # A new file in place of the old one, which may be what is running us.
+    hub_command | sed "s|@DIR@|$(pwd)|" > "$cmd.new"
+    chmod 755 "$cmd.new"
+    mv -f "$cmd.new" "$cmd"
   fi
   status=$(docker exec wg-m-core wg-m-core status)
   version=$(running)
   if [ -n "$fancy" ]; then ending; else printf '%s\n' "$status"; fi
+}
+
+# hub_command prints /usr/local/bin/wg-m-core for this server: `update` runs the
+# newest installer, and everything else goes to the program in the container.
+hub_command() {
+  cat <<'END'
+#!/bin/sh
+# Written by install-hub.sh.
+update() {
+  site=https://github.com/kadi1m/wg-m-core/releases
+  die() { echo "wg-m-core: $*" >&2; exit 1; }
+  case "$*" in
+    '' | v[0-9]* | [0-9]*) ;;
+    *) die "on the hub, write it as: sudo wg-m-core update, or with a version: sudo wg-m-core update v0.1.3" ;;
+  esac
+  [ $# -le 1 ] || die "give one version"
+  [ "$(id -u)" = 0 ] || die "run it with sudo: sudo wg-m-core update"
+  want=${1:-}
+  if [ -z "$want" ]; then
+    want=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$site/latest") || die "cannot reach GitHub"
+    want=${want##*/}
+  fi
+  want=v${want#v}
+  have=$(docker exec wg-m-core wg-m-core version 2>/dev/null | awk '{print $2}')
+  if [ "$have" = "$want" ]; then
+    echo "already up to date: $have"
+    exit 0
+  fi
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 130' INT
+  curl -fsSL -o "$tmp/install-hub.sh" "$site/latest/download/install-hub.sh" || die "cannot download the installer"
+  WGMCORE_DIR='@DIR@' sh "$tmp/install-hub.sh" '' "$want"
+  exit
+}
+if [ "${1:-}" = update ]; then
+  shift
+  update "$@"
+fi
+exec docker exec -i wg-m-core wg-m-core "$@"
+END
 }
 main "$@"
