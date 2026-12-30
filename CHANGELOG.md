@@ -2,6 +2,12 @@
 
 Versions follow [semantic versioning](https://semver.org). Before 1.0, a new middle number may need changes on your side; they are listed here.
 
+## [0.1.2] - 2026-12-30
+
+- The installer and the Linux line for joining draw their steps on a terminal. In a log or a pipe they stay plain lines, and `NO_COLOR` turns the colours off.
+- When the hub cannot start its network, `wg-m-core status` and the installer say why. Before, both only waited.
+- The installer says so when Docker is installed but not running.
+
 ## [0.1.1] - 2026-12-29
 
 Security fixes, found in a review of 0.1.0. Update the hub first, then run `sudo wg-m-core update` on each machine.

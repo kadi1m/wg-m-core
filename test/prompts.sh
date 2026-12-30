@@ -12,13 +12,21 @@ vps apk add -q socat bash
 vps sh -c 'cat > /tmp/install.sh' < deploy/install-hub.sh
 vps sh -c 'printf "#!/bin/sh\necho 203.0.113.7\n" > /tmp/curl; printf "#!/bin/sh\ncat /tmp/install.sh | PATH=/tmp:\$PATH sh\n" > /tmp/ask.sh; chmod +x /tmp/curl'
 # answer TEXT: what somebody types; prints the terminal
-answer() { (sleep 3; printf "$1"; sleep 2) | vps timeout 25 socat -T 15 - 'EXEC:sh /tmp/ask.sh,pty,setsid,ctty,echo=0' 2>&1; }
+answer() { (sleep 3; printf "$1"; sleep 2) | docker exec -i -e TERM="${TERM_IS:-dumb}" "$P-vps" timeout 25 socat -T 15 - 'EXEC:sh /tmp/ask.sh,pty,setsid,ctty,echo=0' 2>&1; }
 saved() { vps cat /opt/wg-m-core/.env | grep -qx "WGMCORE_ENDPOINT=$1"; }
 answer '\n' | grep -q 'address of this server \[203.0.113.7\]' && saved 203.0.113.7 && ok "asks, and Enter takes the address it found" || bad "asks, and Enter takes the address it found"
 vps rm -rf /opt/wg-m-core
 OUT=$(answer 'https://x.com\n10.0.0.4\nvpn.example.com\n')
 echo "$OUT" | grep -q 'not an address' && echo "$OUT" | grep -q 'only works inside' && saved vpn.example.com && ok "explains a wrong answer and asks again" || bad "explains a wrong answer and asks again: $OUT"
 vps rm -rf /opt/wg-m-core
+OUT=$(TERM_IS=xterm-256color answer 'https://x.com\n\n')
+grep -q '○.*address of this server \[203.0.113.7\]' <<<"$OUT" && grep -q '│.*not an address' <<<"$OUT" && grep -q '●.*This server is 203.0.113.7' <<<"$OUT" && saved 203.0.113.7 && ok "asks on the wire when it draws" || bad "asks on the wire when it draws: $OUT"
+vps rm -rf /opt/wg-m-core
+# Ctrl+C during a download that takes forever
+vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exec sleep 77\nexec /usr/local/bin/docker \"\$@\"\n" > /tmp/docker; chmod +x /tmp/docker'
+OUT=$( (sleep 2; printf '\n'; sleep 2; printf '\003'; sleep 1) | docker exec -i -e TERM=xterm-256color "$P-vps" timeout 25 socat -T 15 - 'EXEC:sh /tmp/ask.sh,pty,setsid,ctty,echo=0' 2>&1)
+grep -q '○.*Downloading' <<<"$OUT" && cursor_back "$OUT" && ! vps pgrep -f 'sleep 77' >/dev/null && ok "Ctrl+C stops it and gives the cursor back" || bad "Ctrl+C stops it and gives the cursor back: $OUT $(vps ps)"
+vps rm -rf /opt/wg-m-core /tmp/docker
 no "without a terminal it stops" vps sh -c 'cat /tmp/install.sh | sh'
 vps rm -rf /opt/wg-m-core
 

@@ -17,7 +17,7 @@ The hub runs on one server that every other machine can reach.
 curl -fsSL https://github.com/kadi1m/wg-m-core/releases/latest/download/install-hub.sh | sudo sh -s -- {{SERVER}}
 ```
 
-It ends with the hub's status, which should say `ready`. From now on, `sudo wg-m-core` on this server controls the network.
+It is done when it says **The hub is running**. From now on, `sudo wg-m-core` on this server controls the network.
 
 ## Add your phone
 

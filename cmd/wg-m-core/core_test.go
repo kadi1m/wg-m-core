@@ -1375,3 +1375,48 @@ func TestVersions(t *testing.T) {
 		}
 	}
 }
+
+func TestLook(t *testing.T) {
+	// Both scripts are sent out on their own, so each has its own copy.
+	part := func(path string) string {
+		b, err := os.ReadFile("../../" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, ok1 := strings.Cut(string(b), "# ---- look:")
+		text, _, ok2 := strings.Cut(rest, "# ---- end of look ----")
+		if !ok1 || !ok2 {
+			t.Fatalf("%s has no such part", path)
+		}
+		return text
+	}
+	if part("deploy/install-hub.sh") != part("scripts/join.sh") {
+		t.Error("the look of install-hub.sh and join.sh differs: change both")
+	}
+
+	show := func(mode string, st Status, fail error) string {
+		var b bytes.Buffer
+		l := newLook(&b, mode)
+		err := l.step("Joining", func() (string, error) { return "Joined as web", fail })
+		if !errors.Is(err, fail) {
+			t.Errorf("step gave %v, want %v", err, fail)
+		}
+		if fail == nil {
+			l.connected("10.99.0.1", "web", "10.99.0.10", st)
+		}
+		return b.String()
+	}
+	open := Status{Open: []string{"22", "80"}}
+	if got := show("", open, nil); got != "==> Joining\n\nconnected: this machine is web, at 10.99.0.10\nopen to the VPN on this machine: 22, 80\n" {
+		t.Errorf("in a log: %q", got)
+	}
+	if got := show("unicode 256", open, nil); !strings.Contains(got, "●\033[0m  Joined as web") || !strings.Contains(got, "Open to your network: 22, 80") {
+		t.Errorf("on a terminal: %q", got)
+	}
+	if got := show("ascii", Status{Trust: true}, nil); strings.Contains(got, "\033[3") || strings.ContainsFunc(got, func(r rune) bool { return r > 126 }) || !strings.Contains(got, "trust-master off") {
+		t.Errorf("without colours and signs: %q", got)
+	}
+	if got := show("unicode 16", open, errPin); !strings.Contains(got, "✕\033[0m  Joining") || strings.Contains(got, "Joined") {
+		t.Errorf("when it fails: %q", got)
+	}
+}

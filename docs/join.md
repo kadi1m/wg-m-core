@@ -10,8 +10,9 @@ sudo wg-m-core invite --open 22
 It prints one line for Linux and one for Windows. Copy the right one and paste it on the new machine. When it is done, it says:
 
 ```txt title="On the new machine"
-connected: this machine is web, at 10.99.0.11
-open to the VPN on this machine: 22
+hub 10.99.0.1 ●━━━━━━━━━━━━━━● web 10.99.0.11
+
+Open to your network: 22
 ```
 
 That is all. The machine takes its own host name, and connects again by itself at every boot.

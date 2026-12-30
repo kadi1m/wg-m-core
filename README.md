@@ -40,8 +40,9 @@ sudo wg-m-core invite --open 22
 Paste the line it prints on the new machine. When it is done, it says:
 
 ```
-connected: this machine is web, at 10.99.0.11
-open to the VPN on this machine: 22
+hub 10.99.0.1 ●━━━━━━━━━━━━━━● web 10.99.0.11
+
+Open to your network: 22
 ```
 
 ## Who can reach what

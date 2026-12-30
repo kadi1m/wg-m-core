@@ -64,6 +64,10 @@ line() { hub invite "$@" | grep '^{ echo'; }
 code_in() { echo "$1" | sed "s/.*set -- \([^ ']*\).*/\1/"; }
 # As typed into a shell, so the line itself is not an argument of anything.
 paste() { echo "$2" | in_ "$1" sh; }
+# on_terminal CONTAINER COMMAND...: with a terminal, as when somebody types it
+on_terminal() { local c=$1; shift; docker exec -t -e TERM="${TERM_IS:-xterm-256color}" -e NO_COLOR="${NO_COLOR:-}" "$P-$c" "$@" 2>&1; }
+# cursor_back TEXT: is the last thing it did with the cursor showing it?
+cursor_back() { [ "$(grep -o $'\033\[?25[lh]' <<<"$1" | tail -1)" = $'\033[?25h' ]; }
 ip_of() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$P-$1"; }
 # stream_ends NAME ADDRESS PORT COMMAND...: web asks once over UDP and then only
 # listens. Does the command stop what keeps flowing back?

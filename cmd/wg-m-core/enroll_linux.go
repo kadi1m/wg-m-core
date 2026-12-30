@@ -29,6 +29,7 @@ const (
 // enroll turns this machine into a node that connects at every boot.
 // Everything that can fail here is checked before the code is used.
 func enroll(url, pin, code string, args []string) error {
+	show := newLook(os.Stdout, os.Getenv("WGMCORE_LOOK"))
 	fs := flag.NewFlagSet("join", flag.ContinueOnError)
 	open := fs.String("open", "", "ports to open to the VPN, such as 22,5432")
 	trust := fs.Bool("trust-master", false, "let the hub open and close ports on this machine")
@@ -69,9 +70,16 @@ func enroll(url, pin, code string, args []string) error {
 		return err
 	}
 
-	fmt.Println("==> joining")
-	host, _ := os.Hostname()
-	j, err := askToJoin(url, pin, JoinRequest{Code: code, PublicKey: key.PublicKey().String(), Host: host})
+	var j *Join
+	err = show.step("Joining", func() (string, error) {
+		host, _ := os.Hostname()
+		var err error
+		j, err = askToJoin(url, pin, JoinRequest{Code: code, PublicKey: key.PublicKey().String(), Host: host})
+		if err != nil {
+			return "", err
+		}
+		return "Joined as " + j.Name, nil
+	})
 	if err != nil {
 		if errors.As(err, new(refused)) {
 			_ = os.Remove(pendingPath)
@@ -106,43 +114,45 @@ func enroll(url, pin, code string, args []string) error {
 	if err := writeUnit(); err != nil {
 		return err
 	}
-	fmt.Println("==> starting, now and at every boot")
-	// Start clean when the machine joins again: an old interface would still
-	// show its last connection as a good one.
-	_ = run("", "systemctl", "stop", unitName)
-	if link, err := netlink.LinkByName(iface); err == nil {
-		if err := netlink.LinkDel(link); err != nil {
-			return err
-		}
-	}
-	for _, args := range [][]string{{"enable", "--quiet", unitName}, {"restart", unitName}} {
-		if err := run("", "systemctl", args...); err != nil {
-			return err
-		}
-	}
-	_ = os.Remove(pendingPath)
-	openUfw(iface)
 
 	var st Status
-	for range 40 {
-		time.Sleep(time.Second)
-		if call("GET", "/v1/status", nil, &st) == nil && st.Ready {
-			fmt.Printf("\nconnected: this machine is %s, at %s\n", j.Name, j.Address)
-			if len(st.Open) > 0 {
-				fmt.Println("open to the VPN on this machine:", strings.Join(st.Open, ", "))
-			} else {
-				fmt.Println("nothing on it is open to the VPN yet; open a port with: sudo wg-m-core open 22")
+	ufw := ""
+	err = show.step("Connecting", func() (string, error) {
+		// Start clean when the machine joins again: an old interface would still
+		// show its last connection as a good one.
+		_ = run("", "systemctl", "stop", unitName)
+		if link, err := netlink.LinkByName(iface); err == nil {
+			if err := netlink.LinkDel(link); err != nil {
+				return "", err
 			}
-			if st.Trust {
-				fmt.Println("the hub may open and close its ports; stop that with: sudo wg-m-core trust-master off")
-			}
-			return nil
 		}
+		for _, args := range [][]string{{"enable", "--quiet", unitName}, {"restart", unitName}} {
+			if err := run("", "systemctl", args...); err != nil {
+				return "", err
+			}
+		}
+		_ = os.Remove(pendingPath)
+		ufw = openUfw(iface)
+		for range 40 {
+			time.Sleep(time.Second)
+			if call("GET", "/v1/status", nil, &st) == nil && st.Ready {
+				return "Connected", nil
+			}
+		}
+		if st.Problem == "" {
+			st.Problem = "the service did not start; see: journalctl -u wg-m-core"
+		}
+		return "", fmt.Errorf("joined as %s at %s, but not connected yet: %s.\nIt keeps trying by itself; check with: sudo wg-m-core status", j.Name, j.Address, st.Problem)
+	})
+	if ufw != "" {
+		show.note(ufw)
 	}
-	if st.Problem == "" {
-		st.Problem = "the service did not start; see: journalctl -u wg-m-core"
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("joined as %s at %s, but not connected yet: %s.\nIt keeps trying by itself; check with: sudo wg-m-core status", j.Name, j.Address, st.Problem)
+	hub, _, _ := strings.Cut(j.apiAddress(), ":")
+	show.connected(hub, j.Name, j.Address.String(), st)
+	return nil
 }
 
 // checkWireGuard makes and removes a test interface.
@@ -209,18 +219,17 @@ func pendingKey(code string) (wgtypes.Key, error) {
 	return key, writeFileAtomic(pendingPath, b)
 }
 
-// openUfw lets in what comes over the tunnel. Our own table has already dropped
-// everything that was not opened.
-func openUfw(iface string) {
+// openUfw lets in what comes over the tunnel, and says so. Our own table has
+// already dropped everything that was not opened.
+func openUfw(iface string) string {
 	out, err := exec.Command("ufw", "status").Output()
 	if err != nil || !strings.Contains(string(out), "Status: active") {
-		return
+		return ""
 	}
 	if err := run("", "ufw", "allow", "in", "on", iface, "comment", "wg-m-core VPN"); err != nil {
-		fmt.Println("could not open ufw for the VPN; run: ufw allow in on", iface)
-		return
+		return "Could not open ufw for the VPN; run: ufw allow in on " + iface
 	}
-	fmt.Println("==> ufw now allows what comes in over the VPN")
+	return "ufw lets the VPN through"
 }
 
 // leave undoes enroll. The hub still lists the machine until it is revoked.

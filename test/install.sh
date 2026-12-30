@@ -38,6 +38,22 @@ vps sh -c 'docker save wg-m-core:latest | gzip > /opt/wg-m-core/wg-m-core.tar.gz
 yes "installing again updates it" vps sh /opt/wg-m-core/install-hub.sh
 [ "$(vps docker inspect -f '{{.Image}}' wg-m-core)" = "$(vps docker image inspect -f '{{.Id}}' wg-m-core:latest)" ] && ok "to the new image" || bad "to the new image"
 yes "and the PC stays connected" in_ pc curl -sf -m 2 http://10.99.0.1:8090/healthz
+# On a terminal it draws the same steps.
+OUT=$(on_terminal vps sh /opt/wg-m-core/install-hub.sh)
+grep -q '●.*The hub is running' <<<"$OUT" && grep -q '3 of 3 connected' <<<"$OUT" && ! grep -q '==>' <<<"$OUT" && ok "on a terminal it draws the steps" || bad "on a terminal it draws the steps: $OUT"
+yes "and gives the cursor back" cursor_back "$OUT"
+OUT=$(NO_COLOR=1 TERM_IS=linux on_terminal vps sh /opt/wg-m-core/install-hub.sh)
+grep -q 'The hub is running' <<<"$OUT" && ! LC_ALL=C grep -q $'\033\[3\|[\x80-\xff]' <<<"$OUT" && ok "without colours and signs where they are not wanted" || bad "without colours and signs where they are not wanted: $OUT"
+OUT=$(on_terminal vps sh -c "cat /opt/wg-m-core/install-hub.sh | sh -s -- $P-vps v0.0.9; echo code=\$?")
+grep -q '✕.*Downloading' <<<"$OUT" && grep -qi 'error\|not found\|denied' <<<"$OUT" && grep -q 'code=[1-9]' <<<"$OUT" && cursor_back "$OUT" && ok "a failed step says why and stops" || bad "a failed step says why and stops: $OUT"
+yes "and leaves the hub running" vps wg-m-core health
+# A hub that cannot start: here, because its key is not the one that is running.
+vps sh -c 'cd /opt/wg-m-core/data && cp -p hub.key /tmp/hub.key && cat > hub.key && docker restart -t 2 wg-m-core >/dev/null' <<<"$(docker run --rm wg-m-core-e2e-client wg genkey)"
+T=$SECONDS; OUT=$(on_terminal vps sh /opt/wg-m-core/install-hub.sh); T=$((SECONDS - T))
+grep -q 'did not become ready: .*another hub key' <<<"$OUT" && cursor_back "$OUT" && [ $T -lt 45 ] && ok "a hub that cannot start says why, soon" || bad "a hub that cannot start says why, soon ($T s): $OUT"
+vps wg-m-core status | grep -q 'problem .*another hub key' && ok "and so does its status" || bad "and so does its status"
+vps sh -c 'cat /tmp/hub.key > /opt/wg-m-core/data/hub.key && docker restart -t 2 wg-m-core >/dev/null'
+within 20 "and works again with its own key" vps wg-m-core health
 # The published way: piped into sh, with the image coming from a registry.
 vps docker tag wg-m-core:latest ghcr.io/kadi1m/wg-m-core:0.0.1
 vps sh -c 'printf "#!/bin/sh\n[ \"\$1\" = pull ] && exit 0\nexec /usr/local/bin/docker \"\$@\"\n" > /tmp/docker; chmod +x /tmp/docker' # nothing is published yet

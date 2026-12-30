@@ -120,21 +120,32 @@ func runService() error {
 	if err != nil {
 		return err
 	}
-	servers[newHTTPServer(localAPI)] = local
+	// The commands on this machine work from the start, so that they can say
+	// what is wrong when the network does not come up.
+	ctx, cancel := context.WithCancel(ctx)
+	ended := make(chan error, 1)
+	go func() {
+		defer cancel()
+		ended <- serve(ctx, map[*http.Server]net.Listener{newHTTPServer(localAPI): local})
+	}()
+	finish := func(err error) error {
+		cancel()
+		return errors.Join(err, <-ended)
+	}
 	go hub.run(ctx)
 	// The address only exists once the tunnel is up, and the firewall that
 	// guards it must be loaded first.
 	for hub.ready() != nil {
 		select {
 		case <-ctx.Done():
-			return nil
+			return finish(nil)
 		case <-time.After(time.Second):
 			hub.reconcile()
 		}
 	}
 	l, err := net.Listen("tcp4", cfg.api())
 	if err != nil {
-		return err
+		return finish(err)
 	}
 	apiServer := newHTTPServer(api)
 	apiServer.RegisterOnShutdown(hub.machines.close) // ends the requests that wait
@@ -142,7 +153,7 @@ func runService() error {
 	go joins.run(ctx)
 	// The tunnel stays up after this returns: connected devices keep working
 	// while the service is stopped or updated.
-	return serve(ctx, servers)
+	return finish(serve(ctx, servers))
 }
 
 func down() error {

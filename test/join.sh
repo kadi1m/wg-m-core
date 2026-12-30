@@ -27,6 +27,14 @@ no "the hub itself is not joined to itself" paste m3 "$(line)"
 in_ m3 rm /usr/local/bin/wg-m-core
 yes "and does not disturb the connection" api_ok m1
 
+machine m4 drawn
+in_ m4 sh -c 'cat > /root/line' <<<"$(line --open 22)"
+OUT=$(on_terminal m4 sh /root/line)
+grep -q '●.*Joined as drawn' <<<"$OUT" && grep -q 'Open to your network: 22' <<<"$OUT" && ! grep -q '==>' <<<"$OUT" && cursor_back "$OUT" && ok "on a terminal it draws the steps" || bad "on a terminal it draws the steps: $OUT"
+OUT=$(on_terminal m4 sh /root/line)
+grep -q '✕.*Joining' <<<"$OUT" && grep -q 'not valid any more' <<<"$OUT" && cursor_back "$OUT" && ok "and says what is wrong with a used line" || bad "and says what is wrong with a used line: $OUT"
+yes "which does not disturb it either" api_ok m4
+
 L=$(line --uses 2)
 # One address holding on to as many connections as it can.
 docker run -d --name "$P-idle" --network "$P-net" wg-m-core-e2e-client bash -c "while :; do for i in \$(seq 300); do (exec 3<>/dev/tcp/$P-hub/51821; sleep 20) & done; sleep 4; done" >/dev/null 2>&1
