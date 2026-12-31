@@ -12,7 +12,7 @@ RUN for arch in amd64 arm64; do \
       CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$VERSION" -o /out/linux-$arch ./cmd/wg-m-core || exit 1; \
     done
 
-FROM alpine:3.23
+FROM alpine:3.25
 RUN apk add --no-cache nftables iptables
 COPY --from=build /out /usr/local/share/wg-m-core
 ARG TARGETARCH
